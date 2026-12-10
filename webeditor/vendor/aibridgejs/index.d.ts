@@ -1,5 +1,5 @@
-import { d as BridgeOptions, B as Bridge } from './types-CoeBJjfk.js';
-export { a as BridgeAdapter, b as BridgeEnvelope, c as BridgeListener, e as BridgePlatform, C as CallOptions, E as EmitOptions, f as EventEnvelope, O as OnOptions, R as ReadyOptions, g as RequestEnvelope, h as ResponseEnvelope, S as SubscribeMeta } from './types-CoeBJjfk.js';
+import { b as BridgeOptions, c as Bridge } from './types-C6rhopYw.js';
+export { B as BridgeAdapter, a as BridgeEnvelope, d as BridgeListener, e as BridgePlatform, C as CallOptions, E as EmitOptions, f as EventEnvelope, O as OnOptions, R as ReadyOptions, g as RequestEnvelope, h as ResponseEnvelope, S as SubscribeMeta } from './types-C6rhopYw.js';
 
 declare function createBridge(options: BridgeOptions): Bridge;
 

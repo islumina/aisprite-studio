@@ -224,4 +224,5 @@ declare class EmitterDisposedError extends Error {
  */
 declare function createEmitter<Events extends Record<string, unknown> = Record<string, unknown>>(opts?: EmitterOptions): Emitter<Events>;
 
-export { type Emitter, EmitterDisposedError, EmitterError, type EmitterOptions, type EventHandler, type OnOptions, type WildcardHandler, createEmitter };
+export { EmitterDisposedError, EmitterError, createEmitter };
+export type { Emitter, EmitterOptions, EventHandler, OnOptions, WildcardHandler };

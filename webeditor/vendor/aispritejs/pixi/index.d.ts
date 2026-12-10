@@ -1,5 +1,5 @@
 import { Sprite, Texture, Spritesheet } from 'pixi.js';
-import { C as CompleteHandler, L as ListenerOptions, U as Unsubscribe, d as StateChangeHandler, b as SpriteGraph } from '../types-Dr7yXTRQ.js';
+import { CompleteHandler, ListenerOptions, Unsubscribe, StateChangeHandler, SpriteGraph } from '../index.js';
 
 /**
  * Thrown by {@link createPixiSpriteAnimator} when the supplied textures are
@@ -86,4 +86,5 @@ interface PixiSpriteAnimator {
  */
 declare function createPixiSpriteAnimator(sprite: Sprite, graph: SpriteGraph, textures: Spritesheet | TextureMap, options?: PixiSpriteAnimatorOptions): PixiSpriteAnimator;
 
-export { MissingTextureError, type PixiSpriteAnimator, type PixiSpriteAnimatorOptions, type TextureMap, createPixiSpriteAnimator };
+export { MissingTextureError, createPixiSpriteAnimator };
+export type { PixiSpriteAnimator, PixiSpriteAnimatorOptions, TextureMap };

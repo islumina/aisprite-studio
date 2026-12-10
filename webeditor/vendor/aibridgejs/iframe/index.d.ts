@@ -1,4 +1,4 @@
-import { a as BridgeAdapter } from '../types-CoeBJjfk.js';
+import { BridgeAdapter } from '../index.js';
 
 interface IframePostTarget {
     postMessage(message: unknown, targetOrigin: string): void;
@@ -58,4 +58,5 @@ interface IframeAdapter extends BridgeAdapter {
  */
 declare function createIframeAdapter(host: IframeHost, options: IframeAdapterOptions): IframeAdapter;
 
-export { type IframeAdapter, type IframeAdapterOptions, type IframeHost, type IframePostTarget, type MessageEventLike, createIframeAdapter };
+export { createIframeAdapter };
+export type { IframeAdapter, IframeAdapterOptions, IframeHost, IframePostTarget, MessageEventLike };

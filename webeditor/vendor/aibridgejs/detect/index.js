@@ -1,20 +1,2 @@
-import { createMockAdapter } from '../chunk-PZPVI5NN.js';
-import { createIframeAdapter } from '../chunk-OITYZ3SI.js';
-import { createFlutterAdapter } from '../chunk-X766BQVN.js';
-import { isObject, invalid } from '../chunk-NI6QJ52U.js';
-
-// src/detect/index.ts
-function detectBridgeAdapter(host, options = {}) {
-  if (!isObject(options)) invalid("options", "an object");
-  if (host?.flutter_inappwebview?.callHandler && typeof host.addEventListener === "function" && typeof host.removeEventListener === "function") {
-    return createFlutterAdapter(host, options.flutter);
-  }
-  if (host?.parent && host.parent !== host) {
-    return createIframeAdapter(host, options.iframe);
-  }
-  return createMockAdapter();
-}
-
-export { detectBridgeAdapter };
-//# sourceMappingURL=index.js.map
+import {a as a$2}from'../chunk-CAFUGXA4.js';import {a as a$1}from'../chunk-HMQUHLMG.js';import {a}from'../chunk-KKBWSHP6.js';import {f,g}from'../chunk-M4C3JB7Z.js';function m(e,t={}){return f(t)||g("options","an object"),e?.flutter_inappwebview?.callHandler&&typeof e.addEventListener=="function"&&typeof e.removeEventListener=="function"?a(e,t.flutter):e?.parent&&e.parent!==e?a$1(e,t.iframe):a$2()}export{m as detectBridgeAdapter};//# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map

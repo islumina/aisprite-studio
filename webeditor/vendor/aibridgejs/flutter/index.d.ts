@@ -1,4 +1,4 @@
-import { a as BridgeAdapter, b as BridgeEnvelope } from '../types-CoeBJjfk.js';
+import { BridgeAdapter, BridgeEnvelope } from '../index.js';
 
 interface FlutterInAppWebView {
     callHandler(name: string, ...args: unknown[]): Promise<unknown>;
@@ -28,4 +28,5 @@ interface FlutterAdapter extends BridgeAdapter {
  */
 declare function createFlutterAdapter(host: FlutterHost, options?: FlutterAdapterOptions): FlutterAdapter;
 
-export { type FlutterAdapter, type FlutterAdapterOptions, type FlutterHost, type FlutterInAppWebView, createFlutterAdapter };
+export { createFlutterAdapter };
+export type { FlutterAdapter, FlutterAdapterOptions, FlutterHost, FlutterInAppWebView };

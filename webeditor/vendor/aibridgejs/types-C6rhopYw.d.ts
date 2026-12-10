@@ -109,4 +109,4 @@ interface BridgeOptions {
     timeoutMs?: number;
 }
 
-export type { Bridge as B, CallOptions as C, EmitOptions as E, OnOptions as O, ReadyOptions as R, SubscribeMeta as S, BridgeAdapter as a, BridgeEnvelope as b, BridgeListener as c, BridgeOptions as d, BridgePlatform as e, EventEnvelope as f, RequestEnvelope as g, ResponseEnvelope as h };
+export type { BridgeAdapter as B, CallOptions as C, EmitOptions as E, OnOptions as O, ReadyOptions as R, SubscribeMeta as S, BridgeEnvelope as a, BridgeOptions as b, Bridge as c, BridgeListener as d, BridgePlatform as e, EventEnvelope as f, RequestEnvelope as g, ResponseEnvelope as h };

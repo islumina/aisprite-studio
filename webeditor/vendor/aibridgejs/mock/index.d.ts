@@ -1,4 +1,4 @@
-import { a as BridgeAdapter, b as BridgeEnvelope } from '../types-CoeBJjfk.js';
+import { BridgeAdapter, BridgeEnvelope } from '../index.js';
 
 interface MockAdapter extends BridgeAdapter {
     readonly platform: "mock";
@@ -13,4 +13,5 @@ interface MockAdapter extends BridgeAdapter {
  */
 declare function createMockAdapter(): MockAdapter;
 
-export { type MockAdapter, createMockAdapter };
+export { createMockAdapter };
+export type { MockAdapter };

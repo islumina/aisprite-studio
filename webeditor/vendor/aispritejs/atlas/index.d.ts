@@ -1,4 +1,4 @@
-import { I as InputDef, S as StateDef, T as TransitionDef, a as SpriteAnimator, b as SpriteGraph } from '../types-Dr7yXTRQ.js';
+import { InputDef, StateDef, TransitionDef, SpriteAnimator, SpriteGraph } from '../index.js';
 
 /**
  * Thrown when an atlas is structurally unusable — not an object, missing or
@@ -52,4 +52,5 @@ declare function parseAtlas(atlas: unknown, control?: SpriteControl): SpriteGrap
  */
 declare function loadAtlas(atlas: unknown, control?: SpriteControl): SpriteAnimator;
 
-export { InvalidAtlasError, type SpriteControl, loadAtlas, parseAtlas };
+export { InvalidAtlasError, loadAtlas, parseAtlas };
+export type { SpriteControl };

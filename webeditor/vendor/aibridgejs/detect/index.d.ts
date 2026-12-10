@@ -1,6 +1,6 @@
 import { FlutterAdapterOptions } from '../flutter/index.js';
 import { IframeAdapterOptions } from '../iframe/index.js';
-import { a as BridgeAdapter } from '../types-CoeBJjfk.js';
+import { BridgeAdapter } from '../index.js';
 
 interface DetectOptions {
     iframe?: IframeAdapterOptions;
@@ -24,4 +24,5 @@ interface DetectHost {
  */
 declare function detectBridgeAdapter(host: DetectHost, options?: DetectOptions): BridgeAdapter;
 
-export { type DetectOptions, detectBridgeAdapter };
+export { detectBridgeAdapter };
+export type { DetectOptions };

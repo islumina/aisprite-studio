@@ -1,4 +1,2 @@
-export { createFlutterAdapter } from '../chunk-X766BQVN.js';
-import '../chunk-NI6QJ52U.js';
-//# sourceMappingURL=index.js.map
+export{a as createFlutterAdapter}from'../chunk-KKBWSHP6.js';import'../chunk-M4C3JB7Z.js';//# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map

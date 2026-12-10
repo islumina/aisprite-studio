@@ -1,17 +1,5 @@
-import { b as SpriteGraph, a as SpriteAnimator } from './types-Dr7yXTRQ.js';
-export { B as BooleanInputDef, C as CompleteHandler, c as ConditionOp, F as FrameTiming, I as InputDef, L as ListenerOptions, N as NumberInputDef, d as StateChangeHandler, S as StateDef, e as TransitionCondition, T as TransitionDef, f as TriggerInputDef, U as Unsubscribe } from './types-Dr7yXTRQ.js';
-
-/**
- * Build a renderer-agnostic visual animator from an input-driven graph.
- *
- * @param graph - inputs, states, transitions, animations (+ optional per-frame
- *   timings). Validated eagerly; an invalid graph throws {@link InvalidGraphError}
- *   and no animator is returned.
- * @returns a {@link SpriteAnimator}.
- *
- * @public
- */
-declare function createSpriteAnimator(graph: SpriteGraph): SpriteAnimator;
+import { b as SpriteGraph, a as SpriteAnimator } from './types-qLKXiGPL.js';
+export { B as BooleanInputDef, C as CompleteHandler, c as ConditionOp, F as FrameTiming, I as InputDef, L as ListenerOptions, N as NumberInputDef, d as StateChangeHandler, S as StateDef, e as TransitionCondition, T as TransitionDef, f as TriggerInputDef, U as Unsubscribe } from './types-qLKXiGPL.js';
 
 /**
  * Thrown by `setInput` / `fireTrigger` / `update` / `reset` after the animator
@@ -56,5 +44,17 @@ declare class InputTypeError extends Error {
     readonly input: string;
     constructor(input: string, message: string);
 }
+
+/**
+ * Build a renderer-agnostic visual animator from an input-driven graph.
+ *
+ * @param graph - inputs, states, transitions, animations (+ optional per-frame
+ *   timings). Validated eagerly; an invalid graph throws {@link InvalidGraphError}
+ *   and no animator is returned.
+ * @returns a {@link SpriteAnimator}.
+ *
+ * @public
+ */
+declare function createSpriteAnimator(graph: SpriteGraph): SpriteAnimator;
 
 export { InputTypeError, InvalidGraphError, SpriteAnimator, SpriteAnimatorDisposedError, SpriteGraph, UnknownInputError, createSpriteAnimator };
