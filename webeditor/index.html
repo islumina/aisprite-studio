@@ -68,7 +68,7 @@
 
       <div class="sidebar-title" data-local-only>Reference Pose</div>
       <div class="card" data-local-only>
-        <img id="reference-pose-img" src="" alt="Reference Pose" style="width: 100%; border-radius: 6px; display: none; border: 1px solid var(--border); cursor: pointer;" title="Click to open in new tab">
+        <img id="reference-pose-img" alt="Reference Pose" style="width: 100%; border-radius: 6px; display: none; border: 1px solid var(--border); cursor: pointer;" title="Click to open in new tab">
         <div id="reference-pose-info" style="display: none; margin-top: 0.4rem; font-size: 0.75rem;">
           <span id="ref-pose-filename" style="color: var(--text-muted);"></span>
         </div>
@@ -78,7 +78,7 @@
       <div class="sidebar-title" data-local-only>T-Pose Grid</div>
       <div class="card" data-local-only>
         <div id="tpose-generated" style="display: none;">
-          <img id="tpose-img" src="" alt="Generated T-Pose" style="width: 100%; border-radius: 6px; border: 1px solid var(--border); cursor: pointer;" title="Click to open in new tab">
+          <img id="tpose-img" alt="Generated T-Pose" style="width: 100%; border-radius: 6px; border: 1px solid var(--border); cursor: pointer;" title="Click to open in new tab">
           <div style="display: flex; align-items: center; gap: 0.4rem; margin-top: 0.4rem; font-size: 0.75rem;">
             <span style="color: var(--text-muted); flex: 1;">tpose.png</span>
             <button id="btn-copy-tpose-url" class="btn btn-sm" style="padding: 2px 8px; font-size: 0.7rem;" title="Copy T-Pose image URL"><svg class="icon icon-sm" aria-hidden="true"><use href="#icon-link"/></svg> URL</button>
@@ -99,7 +99,12 @@
           <select id="unit-select" style="width: 100%; padding: 0.5rem; background: rgba(0,0,0,0.3); border: 1px solid var(--border); border-radius: 6px; color: var(--text); font-size: 0.85rem;"></select>
         </div>
         <details id="anim-prompt-details" style="margin-top: 0.5rem; font-size: 0.73rem;">
-          <summary style="cursor: pointer; color: var(--text-muted); user-select: none;">Animation Prompt</summary>
+          <summary style="cursor: pointer; color: var(--text-muted); user-select: none;">Animation Prompt (4K Row)</summary>
+          <div class="seg seg-two" role="group" aria-label="Animation prompt mode" style="margin-top: 0.4rem;">
+            <button type="button" class="btn active" id="anim-mode-row" aria-pressed="true" title="4K whole-animation row task (up to 24 frames)">4K Row</button>
+            <button type="button" class="btn" id="anim-mode-outline" aria-pressed="false" title="Per-frame animation outline">Per-frame outline</button>
+          </div>
+          <p id="anim-prompt-warning" class="prompt-warning" hidden></p>
           <pre id="anim-prompt-text" style="margin: 0.3rem 0 0; padding: 0.5rem; background: rgba(0,0,0,0.3); border-radius: 6px; color: #a7f3d0; white-space: pre-wrap; word-break: break-word; font-size: 0.7rem; line-height: 1.4; max-height: 180px; overflow-y: auto;"></pre>
           <div style="display:flex; gap:0.3rem; margin-top:0.3rem;">
             <button id="btn-copy-anim-prompt" class="btn btn-sm" style="padding: 2px 8px; font-size: 0.7rem;"><svg class="icon icon-sm" aria-hidden="true"><use href="#icon-clipboard-copy"/></svg> Copy Prompt</button>
@@ -136,9 +141,10 @@
             <option value="manual">Image agent / manual handoff</option>
           </select>
           <button class="btn btn-sm" id="btn-copy-agent-config">Copy MCP config</button>
+          <button class="btn btn-sm" id="btn-copy-agent-row-task">Copy active row task</button>
           <button class="btn btn-sm" id="btn-copy-agent-task">Copy active frame task</button>
         </div>
-        <p class="muted-note" style="margin-bottom: 0;">MCP-capable AI can read references, submit a PNG, and run deterministic QA. Visual approval remains a separate gate.</p>
+        <p class="muted-note" style="margin-bottom: 0;">MCP-capable AI can read references, submit a 4K row or frame PNG, and run deterministic QA. Visual approval remains a separate gate.</p>
       </div>
 
       <div class="sidebar-title">Canvas</div>

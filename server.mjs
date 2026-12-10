@@ -23,7 +23,7 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const MODULE_ROOT = path.dirname(fileURLToPath(import.meta.url));
-const ASSET_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const ASSET_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const SAFE_FILE = /[^A-Za-z0-9_.-]/g;
 const NAME_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const WORKSPACE_MODULE = new URL("./mcp-server/dist/workspace.js", import.meta.url);
@@ -233,7 +233,9 @@ async function listAssets(projectRoot) {
       const atlasDirectory = path.join(directory, atlasPrefix);
       try {
         const atlas = JSON.parse(await readFile(path.join(atlasDirectory, "atlas.json"), "utf8"));
-        const image = isObject(atlas.meta) && typeof atlas.meta.image === "string" ? path.basename(atlas.meta.image) : "sheet.png";
+        const image = isObject(atlas.meta) && typeof atlas.meta.image === "string" && atlas.meta.image
+          ? path.basename(atlas.meta.image)
+          : `${entry.name}.png`;
         hasSheet = await isFile(path.join(atlasDirectory, image));
       } catch {
         hasSheet = await isFile(path.join(atlasDirectory, `${entry.name}.png`))
@@ -256,10 +258,12 @@ async function assetStatus(projectRoot, asset) {
   const base = path.join(projectRoot, "assets", asset);
   const atlasPrefix = await isFile(path.join(base, "output", "atlas.json")) ? "output" : "";
   const atlasPath = path.join(base, atlasPrefix, "atlas.json");
-  let image = "sheet.png";
+  let image = `${asset}.png`;
   try {
     const atlas = JSON.parse(await readFile(atlasPath, "utf8"));
-    image = isObject(atlas.meta) && typeof atlas.meta.image === "string" ? path.basename(atlas.meta.image) : image;
+    if (isObject(atlas.meta) && typeof atlas.meta.image === "string" && atlas.meta.image) {
+      image = path.basename(atlas.meta.image);
+    }
   } catch {
     image = `${asset}.png`;
   }
@@ -449,6 +453,22 @@ export function createStudioServer({ projectRoot = MODULE_ROOT } = {}) {
         if (!isAssetId(asset) || !NAME_ID.test(animation ?? "")) throw new HttpError(400, "char and animation required");
         return sendJson(response, await generationTask((module) => module.getAnimationOutline(resolvedRoot, asset, animation)));
       }
+      if (request.method === "GET" && url.pathname === "/api/row-task") {
+        const asset = url.searchParams.get("char");
+        const animation = url.searchParams.get("animation");
+        if (!isAssetId(asset) || !NAME_ID.test(animation ?? "")) throw new HttpError(400, "char and animation required");
+        const task = await generationTask((module) => module.getRowTaskPreview(resolvedRoot, asset, animation));
+        return sendJson(response, {
+          asset: task.asset,
+          animation: task.animation,
+          frames: task.frames,
+          layout: task.layout,
+          upscale: task.upscale,
+          warning: task.warning,
+          prompt: task.prompt,
+          references: task.reference_paths.map((reference) => path.relative(resolvedRoot, reference)),
+        });
+      }
       if (request.method === "GET" && url.pathname === "/api/reference-task") {
         const asset = url.searchParams.get("char");
         if (!isAssetId(asset)) throw new HttpError(400, "char required");
@@ -467,6 +487,23 @@ export function createStudioServer({ projectRoot = MODULE_ROOT } = {}) {
           buildCommand: "npm ci && npm run test:mcp",
           codexToml: `[mcp_servers.aisprite-studio]\ncommand = "node"\nargs = [${JSON.stringify(entrypoint)}]\n\n[mcp_servers.aisprite-studio.env]\nAISPRITE_STUDIO_ROOT = ${JSON.stringify(resolvedRoot)}\n`,
           config: { mcpServers: { "aisprite-studio": { command: "node", args: [entrypoint], env: { AISPRITE_STUDIO_ROOT: resolvedRoot } } } },
+        });
+      }
+      if (request.method === "POST" && url.pathname === "/api/row-task") {
+        const data = await readJsonBody(request);
+        if (!isObject(data) || !isAssetId(data.char) || typeof data.animation !== "string" || !NAME_ID.test(data.animation)) {
+          throw new HttpError(400, "char and animation required");
+        }
+        const task = await generationTask((module) => module.getRowTask(resolvedRoot, data.char, data.animation));
+        return sendJson(response, {
+          asset: task.asset,
+          animation: task.animation,
+          frames: task.frames,
+          layout: task.layout,
+          upscale: task.upscale,
+          warning: task.warning,
+          prompt: task.prompt,
+          references: task.reference_paths.map((reference) => path.relative(resolvedRoot, reference)),
         });
       }
       if (request.method === "POST" && url.pathname === "/api/prompt") {

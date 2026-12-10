@@ -3,6 +3,7 @@
 // Wheel zoom about the cursor, and pan with the middle or right button (or
 // Alt + left). Everything is in CSS pixels: client coordinates relative to the
 // canvas, which with PixiJS autoDensity are also stage units at any resolution.
+import { DEFAULT_SOURCE_SIZE } from './constants.js';
 
 export const ZOOM = Object.freeze({ step: 1.15, min: 0.4, max: 25 });
 
@@ -30,13 +31,39 @@ export function zoomAround(view, point, scale) {
 }
 
 /**
+ * Clamp a dragged pivot position to the `[0, 1]` untrimmed sprite frame bounds.
+ * @param {{ x: number, y: number }} localPos  Pointer in viewport coordinates.
+ * @param {{ x: number, y: number }} spritePos  Sprite position in viewport coordinates.
+ * @param {{ x: number, y: number }} spriteAnchor  Current sprite anchor in `[0, 1]`.
+ * @param {{ w?: number, h?: number }|null|undefined} sourceSize  Untrimmed source frame dimensions.
+ * @param {number} fitScale  Sprite uniform scale.
+ * @returns {{ anchor: { x: number, y: number }, position: { x: number, y: number } }}
+ */
+export function clampPivotDrag(localPos, spritePos, spriteAnchor, sourceSize, fitScale) {
+  const width = (sourceSize?.w || DEFAULT_SOURCE_SIZE.w) * fitScale;
+  const height = (sourceSize?.h || DEFAULT_SOURCE_SIZE.h) * fitScale;
+  const ax = width > 0 ? (localPos.x - spritePos.x) / width + spriteAnchor.x : spriteAnchor.x;
+  const ay = height > 0 ? (localPos.y - spritePos.y) / height + spriteAnchor.y : spriteAnchor.y;
+  const clampedX = parseFloat(Math.max(0, Math.min(1, ax)).toFixed(4));
+  const clampedY = parseFloat(Math.max(0, Math.min(1, ay)).toFixed(4));
+  return {
+    anchor: { x: clampedX, y: clampedY },
+    position: {
+      x: spritePos.x + (clampedX - spriteAnchor.x) * width,
+      y: spritePos.y + (clampedY - spriteAnchor.y) * height,
+    },
+  };
+}
+
+/**
  * Attach zoom and pan to a canvas that shows `viewport` (a PIXI.Container).
  * @param {HTMLCanvasElement} canvas
  * @param {{ x: number, y: number, scale: { x: number, set: (value: number) => void } }} viewport
- * @param {AbortSignal} signal  Removes the window listener when the preview is rebuilt.
+ * @param {AbortSignal} signal  Removes the window listeners when the preview is rebuilt.
+ * @param {Window|EventTarget} [win]  Window target (injectable for tests).
  */
-export function setupViewportInteraction(canvas, viewport, signal) {
-  let pan = null; // { pointerX, pointerY, viewX, viewY } while panning
+export function setupViewportInteraction(canvas, viewport, signal, win = globalThis.window) {
+  let pan = null; // { pointerId, pointerX, pointerY, viewX, viewY } while panning
 
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
@@ -51,26 +78,36 @@ export function setupViewportInteraction(canvas, viewport, signal) {
     viewport.y = next.y;
   }, { passive: false });
 
-  canvas.addEventListener('mousedown', (e) => {
+  canvas.addEventListener('pointerdown', (e) => {
     if (e.button !== 1 && e.button !== 2 && !e.altKey) return;
-    pan = { pointerX: e.clientX, pointerY: e.clientY, viewX: viewport.x, viewY: viewport.y };
+    pan = {
+      pointerId: e.pointerId,
+      pointerX: e.clientX,
+      pointerY: e.clientY,
+      viewX: viewport.x,
+      viewY: viewport.y,
+    };
     canvas.style.cursor = 'grabbing';
-    e.preventDefault();
-    e.stopPropagation();
+    e.preventDefault?.();
+    e.stopPropagation?.();
   });
 
-  canvas.addEventListener('mousemove', (e) => {
-    if (!pan) return;
+  win?.addEventListener?.('pointermove', (e) => {
+    if (!pan || (pan.pointerId !== undefined && e.pointerId !== undefined && e.pointerId !== pan.pointerId)) return;
     viewport.x = pan.viewX + e.clientX - pan.pointerX;
     viewport.y = pan.viewY + e.clientY - pan.pointerY;
-    e.preventDefault();
-  });
+    e.preventDefault?.();
+  }, { signal });
 
-  window.addEventListener('mouseup', () => {
-    if (!pan) return;
+  const stopPan = (e) => {
+    if (!pan || (e?.pointerId !== undefined && pan.pointerId !== undefined && e.pointerId !== pan.pointerId)) return;
     pan = null;
     canvas.style.cursor = 'default';
-  }, { signal });
+  };
+
+  win?.addEventListener?.('pointerup', stopPan, { signal });
+  win?.addEventListener?.('pointercancel', stopPan, { signal });
+  win?.addEventListener?.('blur', () => stopPan(), { signal });
 
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 }

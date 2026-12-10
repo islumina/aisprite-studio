@@ -17,6 +17,8 @@ export function createPosePanels(els) {
     if (hasInput) {
       els.refPoseImg.src = `assets/${charName}/input.png`;
       els.refPoseFilename.textContent = 'input.png';
+    } else {
+      els.refPoseImg?.removeAttribute?.('src');
     }
     els.refPoseImg.style.display = hasInput ? 'block' : 'none';
     els.refPoseInfo.style.display = hasInput ? 'block' : 'none';
@@ -34,6 +36,11 @@ export function createPosePanels(els) {
     } catch { /* no server: same as missing */ }
     if (request !== tposeRequest) return;
     if (!blob) {
+      if (tposeUrl) {
+        URL.revokeObjectURL(tposeUrl);
+        tposeUrl = null;
+      }
+      els.tposeImg?.removeAttribute?.('src');
       els.tposeGenerated.style.display = 'none';
       els.tposePlaceholder.style.display = 'block';
       return;
@@ -48,7 +55,9 @@ export function createPosePanels(els) {
     tposeUrl = URL.createObjectURL(shown);
     els.tposeImg.src = tposeUrl;
 
-    els.tposePromptText.textContent = await tposePrompt(charName);
+    const promptText = await tposePrompt(charName);
+    if (request !== tposeRequest) return;
+    els.tposePromptText.textContent = promptText;
   }
 
   /** The saved tpose prompt, else the MCP reference task's prompt. Both APIs answer 200 or a JSON error. */

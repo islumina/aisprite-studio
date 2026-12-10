@@ -3,7 +3,7 @@ import { createIframeAdapter } from 'aibridgejs/iframe';
 
 const ASSET_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const COMMAND_TYPES = new Set(['reload-assets', 'request-context', 'select-asset']);
-// aibridgejs 0.6.0 leaves emit() unbounded unless each call passes timeoutMs.
+// aibridgejs leaves emit() unbounded unless each call passes timeoutMs.
 const EMIT_TIMEOUT_MS = 5000;
 
 export function normaliseStudioCommand(value) {

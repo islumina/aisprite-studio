@@ -8,8 +8,9 @@ import { DEFAULT_FRAME_DURATION_MS } from './constants.js';
  * @param {function} getAtlas - getter function returning the current atlas state.
  * @param {function} getCurFrameIdx - getter function returning the current frame index.
  * @param {function} setPlayStatePause - callback to pause playback state (e.g. updatePlayPauseBtn(false)).
+ * @param {function} [getCurrentUnit] - getter returning the active unit/state name (for state.speed scaling).
  */
-export function setupTimeline(els, getAtlas, getCurFrameIdx, setPlayStatePause) {
+export function setupTimeline(els, getAtlas, getCurFrameIdx, setPlayStatePause, getCurrentUnit) {
   return {
     render: (pb) => {
       if (!els.timelineList) return;
@@ -41,7 +42,7 @@ export function setupTimeline(els, getAtlas, getCurFrameIdx, setPlayStatePause) 
         durInput.step = '10';
         durInput.setAttribute('aria-label', `Frame #${idx} duration (ms)`);
 
-        const dur = atlas.frames[fk]?.duration || pb.durationMs;
+        const dur = pb.frameDurations?.[idx] ?? pb.durationMs ?? DEFAULT_FRAME_DURATION_MS;
         durInput.value = dur;
 
         // Jump to specific frame on click
@@ -51,10 +52,12 @@ export function setupTimeline(els, getAtlas, getCurFrameIdx, setPlayStatePause) 
           setPlayStatePause();
         });
 
-        // Realtime duration tuning
+        // Realtime duration tuning (playback ms, scaled by state.speed like the sidebar slider)
         durInput.addEventListener('change', () => {
-          const ms = parseInt(durInput.value, 10) || DEFAULT_FRAME_DURATION_MS;
-          setFrameDuration(atlas, fk, ms);
+          const parsed = parseFloat(durInput.value);
+          const ms = Number.isFinite(parsed) && parsed > 0 ? Math.max(1, Math.round(parsed)) : DEFAULT_FRAME_DURATION_MS;
+          durInput.value = ms;
+          setFrameDuration(atlas, fk, ms, getCurrentUnit?.());
         });
 
         // Prevent document key handlers from firing when typing in the input

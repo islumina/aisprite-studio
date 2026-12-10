@@ -14,6 +14,10 @@ export const CHROMA_DEFAULTS = Object.freeze({ similarity: 0.30, smoothness: 0.1
 const KEY_TOLERANCE = 40;
 // Share of opaque border pixels that must match the key: below it there is no flat background.
 const MIN_KEY_SHARE = 0.5;
+// Share of border pixels with alpha < 128 that marks an image as already carrying alpha transparency.
+const MIN_ALPHA_SHARE = 0.05;
+// Minimum RGB channel spread for a detected colour to count as a chroma screen (never white/grey/black/checkerboard).
+const MIN_KEY_SATURATION = 64;
 // A key channel must exceed both others by this much to get spill suppression.
 const SPILL_MARGIN = 64;
 
@@ -21,8 +25,9 @@ const SPILL_MARGIN = 64;
  * Pick the chroma key colour from an image's border pixels: the dominant opaque
  * colour, refined to the mean of every pixel within KEY_TOLERANCE of it.
  * @param {ArrayLike<number>} rgba  Border pixels as straight (non-premultiplied) RGBA bytes.
- * @returns {{ key: [number, number, number] } | { key: null, reason: 'empty'|'alpha'|'mixed' }}
- *   `alpha`: the border is mostly transparent, so the image is already keyed.
+ * @returns {{ key: [number, number, number] } | { key: null, reason: 'empty'|'alpha'|'achromatic'|'mixed' }}
+ *   `alpha`: at least 5% of the border is transparent, so the image already carries alpha.
+ *   `achromatic`: the dominant border colour is neutral (white/grey/black or grey checkerboard).
  *   `mixed`: no colour covers at least half the border, so there is no flat background.
  */
 export function detectKeyColor(rgba) {
@@ -45,6 +50,7 @@ export function detectKeyColor(rgba) {
     sums[3]++;
     bins.set(bin, sums);
   }
+  if (transparent / total >= MIN_ALPHA_SHARE) return { key: null, reason: 'alpha' };
   let mode = null;
   for (const sums of bins.values()) if (!mode || sums[3] > mode[3]) mode = sums;
   if (!mode) return { key: null, reason: 'alpha' };
@@ -64,7 +70,11 @@ export function detectKeyColor(rgba) {
   }
   if (transparent >= near[3]) return { key: null, reason: 'alpha' };
   if (near[3] / total < MIN_KEY_SHARE) return { key: null, reason: 'mixed' };
-  return { key: [0, 1, 2].map((c) => Math.round(near[c] / near[3])) };
+  const key = [0, 1, 2].map((c) => Math.round(near[c] / near[3]));
+  if (Math.max(...key) - Math.min(...key) < MIN_KEY_SATURATION) {
+    return { key: null, reason: 'achromatic' };
+  }
+  return { key };
 }
 
 /**

@@ -6,17 +6,18 @@
 // instantly, render the T-Pose panel, keep the JSON editor in sync both ways,
 // and reload the spritesheet after an image agent regenerates it.
 import { bus, EV } from './bus.js';
-import { normaliseAtlas, getUnits, initialUnit, resolvePlayback, setOnEnd, setDuration, setAnchor, setAnchorAll, summariseFrameDurations } from './atlas-model.js';
+import { normaliseAtlas, getUnits, inferOnEnd, initialUnit, resolvePlayback, setOnEnd, setDuration, setAnchor, setAnchorAll, summariseFrameDurations } from './atlas-model.js';
 import { createPreviewRuntime, validateAtlas } from './runtime.js';
 import { generateMockSheet } from './mock.js';
 import * as preview from './preview.js';
 import { setupTimeline } from './timeline.js';
-import { initKeyboard } from './keyboard.js';
+import { hasShortcutModifier, initKeyboard, isInteractiveTarget } from './keyboard.js';
 import { createStudioHostBridge } from './host-bridge.js';
 import { resolveStudioMode } from './mode.js';
 import { configureAgentHandoff } from './agent-handoff.js';
+import { writeClipboard } from './clipboard.js';
 import { createPosePanels } from './pose-panels.js';
-import { createPromptSource, demoFramePrompt, frameName } from './prompts.js';
+import { createPromptSource, demoFramePrompt, demoRowPrompt, frameStem, planDemoRow } from './prompts.js';
 import { ANCHOR_DRAG_THROTTLE_MS, DEFAULT_ANCHOR, DEFAULT_SOURCE_SIZE, parseAnchorValue } from './constants.js';
 
 // --- Utilities ---
@@ -47,6 +48,9 @@ const els = {
   btnCopyTposePrompt: $('btn-copy-tpose-prompt'),
   tposePlaceholder: $('tpose-placeholder'),
   // Animation prompt
+  animModeRow: $('anim-mode-row'),
+  animModeOutline: $('anim-mode-outline'),
+  animPromptWarning: $('anim-prompt-warning'),
   animPromptText: $('anim-prompt-text'),
   btnCopyAnimPrompt: $('btn-copy-anim-prompt'),
   // Frame prompt
@@ -83,9 +87,13 @@ const els = {
   timelineList: $('timeline-list'),
 };
 
+let announceFlip = false;
 /** Tell screen readers about a change they would otherwise miss (polite live region). */
 function announce(message) {
-  if (els.srStatus && els.srStatus.textContent !== message) els.srStatus.textContent = message;
+  if (!els.srStatus || !message) return;
+  const previous = (els.srStatus.textContent || '').replace(/\u200B/g, '');
+  announceFlip = previous === message ? !announceFlip : false;
+  els.srStatus.textContent = announceFlip ? `${message}\u200B` : message;
 }
 
 // --- State ---
@@ -99,7 +107,15 @@ let currentPb = null; // current active playback config
 let reloadCount = 0;
 let jsonDirty = false; // in-memory atlas diverges from disk (tuning/edits) → auto-reload keeps it
 let lastSheetMtime = 0; // for auto-reload polling
+let lastAtlasMtime = 0;
+let pollInFlight = false;
+let assetLoadSeq = 0;
+let animPromptSeq = 0;
+let framePromptSeq = 0;
+let jsonApplySeq = 0;
+let animPromptMode = 'row'; // 'row' (4K whole-animation row task) | 'outline' (per-frame outline)
 let hostBridge = null;
+let bridgeReady = false;
 
 function studioContext() {
   return {
@@ -112,14 +128,14 @@ function studioContext() {
   };
 }
 
-function publishStudioContext() {
-  hostBridge?.context(studioContext());
+function publishStudioContext(force = false) {
+  if (bridgeReady || force) hostBridge?.context(studioContext());
 }
 
 function configureHostBridge() {
   hostBridge = createStudioHostBridge({
     onCommand(command) {
-      if (command.type === 'request-context') return publishStudioContext();
+      if (command.type === 'request-context') return publishStudioContext(true);
       if (staticMode) return; // read-only demo: no asset reloads or switches
       if (command.type === 'reload-assets') return els.reload?.click();
       const option = Array.from(els.characterSelect?.options ?? [])
@@ -157,15 +173,41 @@ const prompts = createPromptSource({ staticMode });
 /** Untrimmed size of the playing frames, for demo prompts. */
 const frameSize = () => resolvePlayback(atlas, currentUnit)?.sourceSize ?? DEFAULT_SOURCE_SIZE;
 
-async function loadAnimPrompt(charName, animName) {
-  if (!els.animPromptText) return;
-  els.animPromptText.textContent = await prompts.animPrompt(charName, animName);
+function setAnimPromptMode(mode) {
+  animPromptMode = mode === 'outline' ? 'outline' : 'row';
+  const isRow = animPromptMode === 'row';
+  els.animModeRow?.classList.toggle('active', isRow);
+  els.animModeRow?.setAttribute('aria-pressed', String(isRow));
+  els.animModeOutline?.classList.toggle('active', !isRow);
+  els.animModeOutline?.setAttribute('aria-pressed', String(!isRow));
+  if (currentChar && currentPb) loadAnimPrompt(currentChar, currentPb);
 }
 
-async function loadFramePrompt(charName, animName, frameIdx) {
-  if (!els.framePromptDetails) return;
+els.animModeRow?.addEventListener('click', () => setAnimPromptMode('row'));
+els.animModeOutline?.addEventListener('click', () => setAnimPromptMode('outline'));
+
+async function loadAnimPrompt(charName, pb) {
+  if (!els.animPromptText || !pb) return;
+  const seq = ++animPromptSeq;
+  const result = animPromptMode === 'outline'
+    ? await prompts.animOutlinePrompt(charName, pb.animation)
+    : await prompts.rowAnimPrompt(charName, pb.animation, pb.frames, frameSize());
+  if (seq !== animPromptSeq) return;
+  els.animPromptText.textContent = result.text;
+  if (els.animPromptWarning) {
+    els.animPromptWarning.textContent = result.warning || '';
+    els.animPromptWarning.hidden = !result.warning;
+  }
+}
+
+async function loadFramePrompt(charName, pb, frameIdx) {
+  if (!els.framePromptDetails || !pb) return;
+  const seq = ++framePromptSeq;
+  const stem = frameStem(pb, frameIdx);
+  const text = await prompts.framePrompt(charName, pb.animation, frameIdx, curFrameTotal, frameSize(), stem);
+  if (seq !== framePromptSeq) return;
   els.framePromptIdx.textContent = frameIdx;
-  els.framePromptText.textContent = await prompts.framePrompt(charName, animName, frameIdx, curFrameTotal, frameSize());
+  els.framePromptText.textContent = text;
   els.framePromptDetails.style.display = '';
 }
 
@@ -187,6 +229,7 @@ async function start() {
     els.characterSelect.disabled = true;
     await loadAtlas(m.atlas, m.imageUrl, 'Hosted read-only demo', 'demo');
     await hostBridge?.ready(studioContext());
+    bridgeReady = true;
     return;
   }
 
@@ -230,6 +273,7 @@ async function start() {
   }
   setupAgentHandoff();
   await hostBridge?.ready(studioContext());
+  bridgeReady = true;
 }
 
 // --- Asset loading (served assets/<name>) ---
@@ -251,9 +295,13 @@ async function fetchAssetAtlas(charName) {
 
 /** Load a served asset and refresh every panel that depends on it. */
 async function loadAsset(charName) {
+  const seq = ++assetLoadSeq;
   const { atlasData, imageUrl } = await fetchAssetAtlas(charName);
+  if (seq !== assetLoadSeq) return;
   await loadAtlas(atlasData, imageUrl, `assets/${charName} Loaded`, charName);
-  posePanels?.showReferencePose(charName, els.characterSelect.selectedOptions[0]?.dataset.input === '1');
+  if (seq !== assetLoadSeq) return;
+  const opt = Array.from(els.characterSelect?.options ?? []).find((candidate) => candidate.value === charName);
+  posePanels?.showReferencePose(charName, opt?.dataset.input === '1');
   posePanels?.showTpose(charName);
   await afterCharLoaded(charName);
 }
@@ -263,12 +311,12 @@ async function activeFrameTask() {
   if (!atlas || !currentUnit) return 'no active frame';
   const pb = resolvePlayback(atlas, currentUnit);
   if (!pb) return 'invalid state';
-  const frame = frameName(pb.animation, curFrameIdx);
+  const frame = frameStem(pb, curFrameIdx);
   if (staticMode) {
     return {
       asset: currentChar,
       frame,
-      prompt: demoFramePrompt(pb.animation, curFrameIdx, curFrameTotal, frameSize()),
+      prompt: demoFramePrompt(pb.animation, curFrameIdx, curFrameTotal, frameSize(), frame),
       note: 'This hosted task is illustrative. Use the local MCP server for validated submission.',
     };
   }
@@ -281,8 +329,37 @@ async function activeFrameTask() {
   };
 }
 
+/** The active animation's 4K row generation task for the Agent Handoff card, or why there is none. */
+async function activeRowTask() {
+  if (!atlas || !currentUnit) return 'no active animation';
+  const pb = resolvePlayback(atlas, currentUnit);
+  if (!pb) return 'invalid state';
+  if (staticMode) {
+    if (pb.frames.length > 24) return 'over 24 frames — use frame tasks';
+    const size = frameSize();
+    const { layout, upscale, warning } = planDemoRow(pb.frames.length, size);
+    return {
+      asset: currentChar,
+      animation: pb.animation,
+      frames: pb.frames.map((k) => k.replace(/\.(?:png|webp)$/i, '')),
+      layout,
+      upscale,
+      warning,
+      prompt: demoRowPrompt(pb.animation, pb.frames, size),
+      note: 'This hosted 4K row task is illustrative. Use the local MCP server for layout guide PNG generation and validated submission.',
+    };
+  }
+  const task = await prompts.materializeRowTask(currentChar, pb.animation);
+  if (!task || task.error) return task?.error || 'local server unavailable';
+  return {
+    schema: 'https://github.com/islumina/aisprite-studio/tree/main/mcp-server',
+    ...task,
+    note: 'Same task as aisprite_studio_get_row_task; raw/<animation>.guide.png is materialized on disk.',
+  };
+}
+
 function setupAgentHandoff() {
-  configureAgentHandoff({ staticMode, flashLabel, activeFrameTask });
+  configureAgentHandoff({ staticMode, flashLabel, activeFrameTask, activeRowTask });
 }
 
 /** Load a sheet image into the preview and show which chroma key it got. */
@@ -296,7 +373,9 @@ function reflectChromaKey(detection) {
     ? `Sheet key: rgb(${detection.key.join(', ')}), from its border`
     : detection?.reason === 'alpha'
       ? 'Sheet already has transparency, so it is not keyed.'
-      : 'No flat background colour found, so the sheet is not keyed.';
+      : detection?.reason === 'achromatic'
+        ? 'Border is neutral (white/grey/black or checkerboard), so it is not keyed.'
+        : 'No flat background colour found, so the sheet is not keyed.';
 }
 
 /** Load an atlas object + its sheet image, then render every panel. */
@@ -366,13 +445,14 @@ function playState(name) {
       if (preview.isPaused()) announce(`Frame ${idx + 1} of ${total}`);
       highlightTimelineFrame(idx);
       // Only refresh the per-frame prompt when its panel is open (avoid per-frame spam during playback).
-      if (currentChar && els.framePromptDetails?.open) loadFramePrompt(currentChar, pb.animation, idx);
+      if (currentChar && els.framePromptDetails?.open) loadFramePrompt(currentChar, pb, idx);
     }},
   );
   updatePlayPauseBtn(true);
   reflectUnitUI(name, pb);
   // Load animation-level prompt
-  if (currentChar) loadAnimPrompt(currentChar, pb.animation);
+  if (currentChar) loadAnimPrompt(currentChar, pb);
+  publishStudioContext();
 }
 
 // --- Frame inspector helpers ---
@@ -381,7 +461,8 @@ const timeline = setupTimeline(
   els,
   () => atlas,
   () => curFrameIdx,
-  () => updatePlayPauseBtn(false)
+  () => updatePlayPauseBtn(false),
+  () => currentUnit,
 );
 
 function renderTimeline(pb) {
@@ -441,16 +522,22 @@ function reflectUnitUI(name, pb) {
   if (els.stateBadge.textContent !== name) announce(`State: ${name}`);
   els.stateBadge.textContent = name;
   for (const select of unitSelects) select.value = name;
+  const others = getUnits(atlas).map((u) => u.name).filter((n) => n !== name);
+  const validReturn = pb.onEnd !== 'loop' && pb.onEnd !== 'hold' && others.includes(pb.onEnd);
+  const effectiveOnEnd = pb.onEnd === 'loop' || pb.onEnd === 'hold'
+    ? pb.onEnd
+    : (validReturn ? pb.onEnd : inferOnEnd(name));
   // End-behaviour segmented control
-  const isLoop = pb.onEnd === 'loop';
-  const isHold = pb.onEnd === 'hold';
-  const segments = [[els.endLoop, isLoop], [els.endHold, isHold], [els.endReturn, !isLoop && !isHold]];
+  const isLoop = effectiveOnEnd === 'loop';
+  const isHold = effectiveOnEnd === 'hold';
+  const isReturn = !isLoop && !isHold;
+  const segments = [[els.endLoop, isLoop], [els.endHold, isHold], [els.endReturn, isReturn]];
   for (const [button, on] of segments) {
     button.classList.toggle('active', on);
     button.setAttribute('aria-pressed', String(on));
   }
-  populateReturnTargets(name, !isLoop && !isHold ? pb.onEnd : null);
-  els.endTarget.style.display = !isLoop && !isHold ? '' : 'none';
+  populateReturnTargets(name, isReturn ? effectiveOnEnd : null);
+  els.endTarget.style.display = isReturn && others.length > 0 ? '' : 'none';
   reflectDuration(pb);
   // Anchor
   if (els.anchorX) els.anchorX.value = (pb.anchor?.x ?? DEFAULT_ANCHOR.x).toFixed(2);
@@ -468,6 +555,9 @@ function reflectDuration(pb) {
 function populateReturnTargets(current, selected) {
   els.endTarget.innerHTML = '';
   const others = getUnits(atlas).map((u) => u.name).filter((n) => n !== current);
+  const hasOthers = others.length > 0;
+  els.endReturn.disabled = !hasOthers;
+  els.endTarget.disabled = !hasOthers;
   for (const n of others) {
     const opt = document.createElement('option');
     opt.value = n;
@@ -475,8 +565,9 @@ function populateReturnTargets(current, selected) {
     if (n === selected) opt.selected = true;
     els.endTarget.appendChild(opt);
   }
-  if (!others.length) {
+  if (!hasOthers) {
     const opt = document.createElement('option');
+    opt.value = '';
     opt.textContent = '(no other state)';
     els.endTarget.appendChild(opt);
   }
@@ -497,7 +588,7 @@ els.endReturn.onclick = () => {
   const target = els.endTarget.value || getUnits(atlas).map((u) => u.name).find((n) => n !== currentUnit);
   if (target) setOnEnd(atlas, currentUnit, target);
 };
-els.endTarget.onchange = () => currentUnit && setOnEnd(atlas, currentUnit, els.endTarget.value);
+els.endTarget.onchange = () => currentUnit && els.endTarget.value && setOnEnd(atlas, currentUnit, els.endTarget.value);
 
 // Preview lock: when checked, the pinned state loops; when unchecked, its end behaviour applies.
 els.previewLock?.addEventListener('change', () => {
@@ -536,15 +627,14 @@ els.json.addEventListener('input', debounce(() => applyJsonText(false), 400));
 async function applyJsonText(rewrite) {
   let parsed;
   const errEl = $('json-error-msg');
+  const seq = ++jsonApplySeq;
   try {
     parsed = JSON.parse(els.json.value);
     parsed = normaliseAtlas(parsed);
     validateAtlas(parsed);
-    if (errEl) {
-      errEl.style.display = 'none';
-      errEl.textContent = '';
-    }
+    await preview.rebuildSpritesheet(parsed);
   } catch (err) {
+    if (seq !== jsonApplySeq) return;
     els.json.classList.add('json-invalid');
     els.json.setAttribute('aria-invalid', 'true');
     if (errEl) {
@@ -554,20 +644,25 @@ async function applyJsonText(rewrite) {
     }
     return;
   }
+  if (seq !== jsonApplySeq) return;
+  if (errEl) {
+    errEl.style.display = 'none';
+    errEl.textContent = '';
+  }
   els.json.classList.remove('json-invalid');
   els.json.removeAttribute('aria-invalid');
   jsonDirty = true; // user-edited atlas; auto-reload must not clobber it
   atlas = parsed;
+  if (pinnedUnit && !getUnits(parsed).some((u) => u.name === pinnedUnit)) {
+    pinnedUnit = initialUnit(parsed);
+  }
   renderUnitSelect();
   els.typeBadge.textContent = assetTypeLabel(atlas.assetType);
   restartRuntime(currentUnit);
   if (rewrite) {
     writeJson();
-    if (errEl) {
-      errEl.style.display = 'none';
-      errEl.textContent = '';
-    }
   }
+  publishStudioContext();
 }
 
 els.exportBtn.onclick = () => {
@@ -610,14 +705,36 @@ els.btnExportSheet?.addEventListener('click', () => {
   }, 'image/png');
 });
 
-// Reload the sheet image from disk after regeneration while keeping JSON edits.
+// Reload the sheet image (and atlas.json when clean) from disk after regeneration.
 els.reload.onclick = async () => {
-  if (!baseImageUrl) return;
+  if (!baseImageUrl && !currentChar) return;
   els.reload.classList.add('busy');
-  await loadSheetImage(baseImageUrl, atlas);
-  if (currentUnit) playState(currentUnit);
-  els.reload.classList.remove('busy');
-  els.sourceBadge.textContent = `Reloaded ×${++reloadCount}`;
+  try {
+    if (!staticMode && currentChar) {
+      if (!jsonDirty) {
+        const { atlasData, imageUrl } = await fetchAssetAtlas(currentChar);
+        await loadAtlas(atlasData, imageUrl, `Reloaded ×${++reloadCount}`, currentChar);
+      } else {
+        const sheetUrl = `${assetBase(currentChar)}/${atlas.meta?.image || `${currentChar}.png`}`;
+        baseImageUrl = sheetUrl;
+        await loadSheetImage(sheetUrl, atlas);
+        if (currentUnit) playState(currentUnit);
+        els.sourceBadge.textContent = `Reloaded ×${++reloadCount} (JSON kept)`;
+      }
+      posePanels?.showTpose(currentChar);
+      await seedMtime(currentChar);
+    } else if (baseImageUrl) {
+      await loadSheetImage(baseImageUrl, atlas);
+      if (currentUnit) playState(currentUnit);
+      els.sourceBadge.textContent = `Reloaded ×${++reloadCount}`;
+    }
+    publishStudioContext();
+  } catch (err) {
+    console.warn('Reload assets failed:', err);
+    flashLabel(els.reload, '✗ Reload failed', false);
+  } finally {
+    els.reload.classList.remove('busy');
+  }
 };
 
 // --- Bus: model changes reflect everywhere ---
@@ -654,7 +771,15 @@ bus.on(EV.ATLAS_CHANGED, ({ reason }) => {
   } else if (reason.startsWith('onEnd') && currentUnit) {
     restartRuntime(currentUnit);
   } else if (reason === 'anchor:all' && currentUnit) {
-    playState(currentUnit); // apply loop/hold live
+    const pb = resolvePlayback(atlas, currentUnit);
+    if (pb) {
+      currentPb = pb;
+      const x = pb.anchor?.x ?? DEFAULT_ANCHOR.x;
+      const y = pb.anchor?.y ?? DEFAULT_ANCHOR.y;
+      preview.setAnchor(x, y);
+      if (els.anchorX) els.anchorX.value = x.toFixed(2);
+      if (els.anchorY) els.anchorY.value = y.toFixed(2);
+    }
   }
 });
 // Pivot drag: mirror the crosshair into the inputs on every move (cheap). Writing
@@ -686,28 +811,32 @@ els.characterSelect?.addEventListener('change', async () => {
 });
 
 // --- Copy + interaction handlers ---
-function copyToClipboard(text, btn) {
-  navigator.clipboard.writeText(text)
-    .then(() => flashLabel(btn, '✓ Copied'))
-    .catch(() => flashLabel(btn, '✗ Copy failed', false));
+async function copyToClipboard(text, btn, okLabel = '✓ Copied') {
+  const ok = await writeClipboard(text);
+  flashLabel(btn, ok ? okLabel : '✗ Copy failed', ok);
+  return ok;
 }
 els.btnCopyTposeUrl?.addEventListener('click', (e) => {
-  copyToClipboard(e.currentTarget.dataset.url, e.currentTarget);
+  copyToClipboard(e.currentTarget.dataset.url || '', e.currentTarget);
 });
 els.btnCopyTposePrompt?.addEventListener('click', (e) => {
   copyToClipboard(els.tposePromptText?.textContent || '', e.currentTarget);
 });
 els.btnCopyAnimPrompt?.addEventListener('click', (e) => {
-  copyToClipboard(els.animPromptText?.textContent || '', e.currentTarget);
+  const btn = e.currentTarget;
+  if (!staticMode && animPromptMode === 'row' && currentChar && currentPb) {
+    prompts.materializeRowTask(currentChar, currentPb.animation).catch(() => {});
+  }
+  copyToClipboard(els.animPromptText?.textContent || '', btn);
 });
 els.btnCopyFramePrompt?.addEventListener('click', (e) => {
   copyToClipboard(els.framePromptText?.textContent || '', e.currentTarget);
 });
 els.refPoseImg?.addEventListener('click', () => {
-  if (els.refPoseImg.src) window.open(els.refPoseImg.src, '_blank');
+  if (els.refPoseImg.getAttribute('src')) window.open(els.refPoseImg.src, '_blank', 'noopener,noreferrer');
 });
 els.tposeImg?.addEventListener('click', () => {
-  if (els.tposeImg.src) window.open(els.tposeImg.src, '_blank');
+  if (els.tposeImg.getAttribute('src')) window.open(els.tposeImg.src, '_blank', 'noopener,noreferrer');
 });
 
 // --- Keyboard (graph inputs: WASD → movement number input, Space → trigger) ---
@@ -733,9 +862,9 @@ els.framePlayPause?.addEventListener('click', () => {
   updatePlayPauseBtn(playing);
 });
 
-// Arrow keys for frame stepping (only when not in text input)
+// Arrow keys for frame stepping (only when not modified or inside an interactive control)
 document.addEventListener('keydown', (e) => {
-  if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'INPUT') return;
+  if (hasShortcutModifier(e) || isInteractiveTarget(e.target)) return;
   if (e.key === 'ArrowLeft') { e.preventDefault(); preview.prevFrame(); updatePlayPauseBtn(false); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); preview.nextFrame(); updatePlayPauseBtn(false); }
   else if (e.key === ',') { const p = preview.togglePlayPause(); updatePlayPauseBtn(p); }
@@ -748,8 +877,17 @@ async function afterCharLoaded(charName) {
 }
 
 async function seedMtime(charName) {
-  try { const r = await fetch(`/api/status?char=${encodeURIComponent(charName)}`); if (r.ok) lastSheetMtime = (await r.json()).sheetMtime || 0; }
-  catch { lastSheetMtime = 0; }
+  try {
+    const r = await fetch(`/api/status?char=${encodeURIComponent(charName)}`);
+    if (r.ok) {
+      const s = await r.json();
+      lastSheetMtime = s.sheetMtime || 0;
+      lastAtlasMtime = s.atlasMtime || 0;
+    }
+  } catch {
+    lastSheetMtime = 0;
+    lastAtlasMtime = 0;
+  }
 }
 
 function startPolling() {
@@ -768,28 +906,40 @@ document.addEventListener('visibilitychange', () => {
 });
 
 async function checkForUpdates() {
-  if (!els.autoReload?.checked || !currentChar) return;
+  if (pollInFlight || !els.autoReload?.checked || !currentChar) return;
+  pollInFlight = true;
+  const targetChar = currentChar;
   try {
-    const r = await fetch(`/api/status?char=${encodeURIComponent(currentChar)}`);
-    if (!r.ok) return;
+    const r = await fetch(`/api/status?char=${encodeURIComponent(targetChar)}`);
+    if (!r.ok || targetChar !== currentChar) return;
     const s = await r.json();
-    if (s.sheetMtime && s.sheetMtime > lastSheetMtime) {
-      lastSheetMtime = s.sheetMtime;
+    const sheetChanged = Boolean(s.sheetMtime && s.sheetMtime > lastSheetMtime);
+    const atlasChanged = Boolean(!jsonDirty && s.atlasMtime && s.atlasMtime > lastAtlasMtime);
+    if (s.sheetMtime) lastSheetMtime = Math.max(lastSheetMtime, s.sheetMtime);
+    if (s.atlasMtime) lastAtlasMtime = Math.max(lastAtlasMtime, s.atlasMtime);
+    if (sheetChanged || atlasChanged) {
       await autoReloadAssets();
     }
   } catch { /* no API server (plain static host) */ }
+  finally {
+    pollInFlight = false;
+  }
 }
 
 async function autoReloadAssets() {
   try {
     if (jsonDirty) { // keep the edited atlas, swap only the sheet image
-      await loadSheetImage(`${assetBase(currentChar)}/${atlas.meta?.image || `${currentChar}.png`}`, atlas);
+      const sheetUrl = `${assetBase(currentChar)}/${atlas.meta?.image || `${currentChar}.png`}`;
+      baseImageUrl = sheetUrl;
+      await loadSheetImage(sheetUrl, atlas);
       if (currentUnit) playState(currentUnit);
       els.sourceBadge.textContent = '↻ sheet updated (JSON kept)';
     } else {
       const { atlasData, imageUrl } = await fetchAssetAtlas(currentChar);
       await loadAtlas(atlasData, imageUrl, '↻ auto-reloaded');
     }
+    posePanels?.showTpose(currentChar);
+    publishStudioContext();
   } catch (error) {
     console.warn('Auto-reload failed:', error);
   }
@@ -822,23 +972,25 @@ els.frameRegen?.addEventListener('click', async () => {
   if (!pb) return;
   preview.pauseAnimation?.();
   updatePlayPauseBtn(false);
-  const prompt = await prompts.framePrompt(currentChar, pb.animation, curFrameIdx, curFrameTotal, frameSize());
+  const seq = ++framePromptSeq;
+  const stem = frameStem(pb, curFrameIdx);
+  const prompt = await prompts.framePrompt(currentChar, pb.animation, curFrameIdx, curFrameTotal, frameSize(), stem);
+  if (seq !== framePromptSeq) return;
   if (els.framePromptDetails) { els.framePromptDetails.style.display = ''; els.framePromptDetails.open = true; }
   if (els.framePromptText) els.framePromptText.textContent = prompt;
   if (els.framePromptIdx) els.framePromptIdx.textContent = curFrameIdx;
-  navigator.clipboard?.writeText(prompt);
-  flashLabel(els.frameRegen, '✓ Copied — send to image agent');
+  const ok = await writeClipboard(prompt);
+  flashLabel(els.frameRegen, ok ? '✓ Copied — send to image agent' : '✗ Copy failed', ok);
 });
 
-els.frameCopyPath?.addEventListener('click', () => {
+els.frameCopyPath?.addEventListener('click', async () => {
   if (!currentUnit || !currentChar) return;
   const pb = resolvePlayback(atlas, currentUnit);
   if (!pb) return;
-  const paddedIdx = String(curFrameIdx).padStart(2, '0');
-  const file = `${pb.animation}_${paddedIdx}.png`;
+  const file = `${frameStem(pb, curFrameIdx)}.png`;
   const filePath = `assets/${currentChar}/frames/${file}`;
-  navigator.clipboard?.writeText(filePath);
-  flashLabel(els.frameCopyPath, `✓ ${file}`);
+  const ok = await writeClipboard(filePath);
+  flashLabel(els.frameCopyPath, ok ? `✓ ${file}` : '✗ Copy failed', ok);
 });
 
 async function savePrompt(name, text, btn) {
@@ -856,7 +1008,7 @@ async function savePrompt(name, text, btn) {
 els.btnSaveFramePrompt?.addEventListener('click', (e) => {
   const pb = currentUnit && resolvePlayback(atlas, currentUnit);
   if (!pb) return;
-  savePrompt(`${pb.animation}_${String(curFrameIdx).padStart(2, '0')}`, els.framePromptText?.textContent || '', e.currentTarget);
+  savePrompt(frameStem(pb, curFrameIdx), els.framePromptText?.textContent || '', e.currentTarget);
 });
 els.btnSaveAnimPrompt?.addEventListener('click', (e) => {
   const pb = currentUnit && resolvePlayback(atlas, currentUnit);
@@ -868,7 +1020,7 @@ els.btnSaveAnimPrompt?.addEventListener('click', (e) => {
 els.framePromptDetails?.addEventListener('toggle', () => {
   if (els.framePromptDetails.open && currentChar && currentUnit) {
     const pb = resolvePlayback(atlas, currentUnit);
-    if (pb) loadFramePrompt(currentChar, pb.animation, curFrameIdx);
+    if (pb) loadFramePrompt(currentChar, pb, curFrameIdx);
   }
 });
 
@@ -892,6 +1044,7 @@ els.btnSaveDisk?.addEventListener('click', async () => {
     flashLabel(els.btnSaveDisk, j.ok ? '✓ Saved to disk' : '✗ ' + (j.error || 'failed'), j.ok);
     if (j.ok) {
       jsonDirty = false;
+      await seedMtime(currentChar);
     }
   } catch (e) {
     flashLabel(els.btnSaveDisk, '✗ save failed', false);

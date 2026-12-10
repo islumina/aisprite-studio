@@ -43,7 +43,7 @@ function unitControl(atlas) {
       ...(returns ? { onEnd: unit.onEnd } : {}),
     };
   }
-  return { inputs: {}, states, transitions: [] };
+  return { inputs: {}, states, transitions: [], ...(units[0] ? { initial: units[0].name } : {}) };
 }
 
 /**

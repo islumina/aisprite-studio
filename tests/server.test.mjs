@@ -251,12 +251,27 @@ test("does not read prompts through symlinks", async () => {
   assert.deepEqual(JSON.parse(real.body), { exists: true, text: "Generate idle." });
 });
 
-test("caps asset identifiers at 64 characters", async () => {
-  const response = await request(`/api/status?char=${"a".repeat(65)}`);
-  assert.equal(response.status, 400);
+test("caps asset identifiers at 80 characters", async () => {
+  const allowed = await request(`/api/status?char=${"a".repeat(80)}`);
+  assert.equal(allowed.status, 200);
+  const rejected = await request(`/api/status?char=${"a".repeat(81)}`);
+  assert.equal(rejected.status, 400);
 });
 
-test("serves the MCP generation task for a declared frame", async () => {
+test("defaults missing atlas.meta.image to <asset>.png in /api/assets and /api/status", async () => {
+  const dir = path.join(root, "assets", "slime", "output");
+  await mkdir(dir, { recursive: true });
+  await writeFile(path.join(dir, "atlas.json"), JSON.stringify({ meta: {} }));
+  await writeFile(path.join(dir, "slime.png"), "fixture");
+
+  const assets = JSON.parse((await request("/api/assets")).body);
+  const slime = assets.find((entry) => entry.name === "slime");
+  assert.equal(slime?.hasSheet, true);
+  const status = JSON.parse((await request("/api/status?char=slime")).body);
+  assert.ok(status.sheetMtime > 0);
+});
+
+test("serves the MCP generation task for a declared frame and 4K row task preview/materialization", async () => {
   const response = await request("/api/frame-task?char=hero&frame=walk_left_01");
   assert.equal(response.status, 200);
   const task = JSON.parse(response.body);
@@ -274,4 +289,26 @@ test("serves the MCP generation task for a declared frame", async () => {
 
   const outline = JSON.parse((await request("/api/animation-task?char=hero&animation=walk_left")).body);
   assert.deepEqual(outline.frames.map((frame) => frame.name), ["walk_left_00", "walk_left_01"]);
+
+  // GET /api/row-task is purely read-only (no Python needed, no raw/ directory written).
+  const rowPreviewRes = await request("/api/row-task?char=hero&animation=walk_left");
+  assert.equal(rowPreviewRes.status, 200);
+  const rowPreview = JSON.parse(rowPreviewRes.body);
+  assert.equal(rowPreview.animation, "walk_left");
+  assert.deepEqual(rowPreview.frames, ["walk_left_00", "walk_left_01"]);
+  assert.deepEqual(rowPreview.layout.canvas, [3840, 2560]);
+  assert.deepEqual(rowPreview.references, [
+    path.join("assets", "hero", "tpose.png"),
+    path.join("assets", "hero", "raw", "walk_left.guide.png"),
+  ]);
+  await assert.rejects(readFile(path.join(root, "assets", "hero", "raw", "walk_left.guide.png")), { code: "ENOENT" });
+
+  // POST /api/row-task enforces same-origin JSON writes and materializes raw/<animation>.guide.png.
+  const crossOriginRow = await postJson("/api/row-task", { char: "hero", animation: "walk_left" }, { origin: "https://evil.example" });
+  assert.equal(crossOriginRow.status, 403);
+  await symlink(path.resolve(path.dirname(new URL(import.meta.url).pathname), "..", "tools"), path.join(root, "tools"));
+  const materializedRes = await postJson("/api/row-task", { char: "hero", animation: "walk_left" }, { origin: baseUrl });
+  assert.equal(materializedRes.status, 200);
+  const guideBytes = await readFile(path.join(root, "assets", "hero", "raw", "walk_left.guide.png"));
+  assert.ok(guideBytes.length > 24);
 });

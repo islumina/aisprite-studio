@@ -1,7 +1,8 @@
 // AI Sprite Studio — AI Agent Handoff card
 //
 // Copies the MCP server config for the chosen client (from server.mjs, or a
-// template on a static host) and the active frame's generation task.
+// template on a static host) and the active animation row or frame task.
+import { writeClipboard } from './clipboard.js';
 
 const MCP_JSON_TEMPLATE = {
   mcpServers: {
@@ -13,7 +14,7 @@ const MCP_JSON_TEMPLATE = {
   },
 };
 const CODEX_TOML_TEMPLATE = '[mcp_servers.aisprite-studio]\ncommand = "node"\nargs = ["/absolute/path/to/aisprite-studio/mcp-server/dist/index.js"]';
-const MANUAL_HANDOFF = 'Use “Copy active frame task”, give its prompt and references to the image-capable AI, then submit the resulting PNG through a local MCP-capable agent.';
+const MANUAL_HANDOFF = 'Use “Copy active row task” (whole animation in 4K) or “Copy active frame task”, give its prompt and references to the image-capable AI, then submit the resulting PNG through a local MCP-capable agent.';
 
 /**
  * Wire the card's buttons and show whether the local MCP bridge is ready.
@@ -21,11 +22,13 @@ const MANUAL_HANDOFF = 'Use “Copy active frame task”, give its prompt and re
  *   staticMode: boolean,
  *   flashLabel: (button: HTMLElement, label: string, ok?: boolean) => void,
  *   activeFrameTask: () => Promise<object | string>,
- * }} options  `activeFrameTask` returns the task, or a short reason when there is no usable frame.
+ *   activeRowTask?: () => Promise<object | string>,
+ * }} options  `activeFrameTask` / `activeRowTask` return the task, or a short reason when unavailable.
  */
-export async function configureAgentHandoff({ staticMode, flashLabel, activeFrameTask }) {
+export async function configureAgentHandoff({ staticMode, flashLabel, activeFrameTask, activeRowTask }) {
   const status = document.getElementById('agent-status');
   const configButton = document.getElementById('btn-copy-agent-config');
+  const rowTaskButton = document.getElementById('btn-copy-agent-row-task');
   const taskButton = document.getElementById('btn-copy-agent-task');
   const clientSelect = document.getElementById('agent-client');
   if (!status || !configButton || !taskButton) return;
@@ -37,14 +40,22 @@ export async function configureAgentHandoff({ staticMode, flashLabel, activeFram
       : selected === 'manual'
         ? MANUAL_HANDOFF
         : (configButton.dataset.config || JSON.stringify(MCP_JSON_TEMPLATE, null, 2));
-    await navigator.clipboard.writeText(value);
-    flashLabel(configButton, selected === 'manual' ? '✓ handoff copied' : '✓ MCP config copied');
+    const ok = await writeClipboard(value);
+    flashLabel(configButton, ok ? (selected === 'manual' ? '✓ handoff copied' : '✓ MCP config copied') : '✗ Copy failed', ok);
   };
+  if (rowTaskButton && activeRowTask) {
+    rowTaskButton.onclick = async () => {
+      const task = await activeRowTask();
+      if (typeof task === 'string') return flashLabel(rowTaskButton, `✗ ${task}`, false);
+      const ok = await writeClipboard(JSON.stringify(task, null, 2));
+      flashLabel(rowTaskButton, ok ? '✓ row task copied' : '✗ Copy failed', ok);
+    };
+  }
   taskButton.onclick = async () => {
     const task = await activeFrameTask();
     if (typeof task === 'string') return flashLabel(taskButton, `✗ ${task}`, false);
-    await navigator.clipboard.writeText(JSON.stringify(task, null, 2));
-    flashLabel(taskButton, '✓ task copied');
+    const ok = await writeClipboard(JSON.stringify(task, null, 2));
+    flashLabel(taskButton, ok ? '✓ task copied' : '✗ Copy failed', ok);
   };
 
   if (staticMode) {

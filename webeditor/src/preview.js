@@ -12,7 +12,7 @@ import { bus, EV } from './bus.js';
 import { CHROMA_DEFAULTS, detectKeyColor, readBorderPixels } from './chroma.js';
 import { createChromaFilter, setChromaUniforms } from './chroma-filter.js';
 import { DEFAULT_SOURCE_SIZE } from './constants.js';
-import { setupViewportInteraction } from './viewport.js';
+import { clampPivotDrag, setupViewportInteraction } from './viewport.js';
 
 let app = null;
 let sprite = null;
@@ -239,6 +239,10 @@ function layoutSprite() {
   positionCrosshair(currentPb.anchor);
 }
 
+function sheetAtlasData(atlasData) {
+  return atlasData?.meta && typeof atlasData.meta === 'object' ? atlasData : { ...atlasData, meta: {} };
+}
+
 /**
  * Load a spritesheet image and parse it with PixiJS Spritesheet (trim, sourceSize, anchor).
  * The image is fetched and decoded here rather than through PixiJS Assets, so no
@@ -267,11 +271,40 @@ export async function loadSheet(imageUrl, atlasData) {
   _sheetBitmap = bitmap;
 
   _sheetTexture = bitmapTexture(bitmap);
-  _sheet = new PIXI.Spritesheet({ texture: _sheetTexture, data: atlasData });
+  _sheet = new PIXI.Spritesheet({ texture: _sheetTexture, data: sheetAtlasData(atlasData) });
   await _sheet.parse();
   _sheetKey = detection;
   applyChroma();
   return detection;
+}
+
+/**
+ * Re-parse PixiJS Spritesheet from the retained `_sheetBitmap` after live JSON edits,
+ * without re-fetching the image over HTTP or closing `_sheetBitmap`.
+ * @param {object} atlasData
+ */
+export async function rebuildSpritesheet(atlasData) {
+  if (!_sheetBitmap) return;
+  const bitmap = _sheetBitmap;
+  const nextTexture = bitmapTexture(bitmap);
+  const nextSheet = new PIXI.Spritesheet({ texture: nextTexture, data: sheetAtlasData(atlasData) });
+  try {
+    await nextSheet.parse();
+  } catch (error) {
+    nextSheet.destroy(true);
+    throw error;
+  }
+  if (_sheetBitmap !== bitmap) {
+    nextSheet.destroy(true);
+    return;
+  }
+  if (sprite) sprite.textures = [PIXI.Texture.EMPTY];
+  if (prevSprite) prevSprite.texture = PIXI.Texture.EMPTY;
+  if (nextSprite) nextSprite.texture = PIXI.Texture.EMPTY;
+  _sheet?.destroy(true);
+  _sheetTexture = nextTexture;
+  _sheet = nextSheet;
+  applyChroma();
 }
 
 /** Get the current parsed Spritesheet (or null). */
@@ -461,33 +494,37 @@ function setupPivotDrag(signal) {
     if (!draggingPivot || !sprite || !currentPb) return;
 
     const localPos = viewport.toLocal(e.global, undefined, dragPoint);
+    const { anchor, position } = clampPivotDrag(
+      localPos,
+      { x: sprite.x, y: sprite.y },
+      { x: sprite.anchor.x, y: sprite.anchor.y },
+      currentPb.sourceSize,
+      sprite.scale.x,
+    );
 
-    const sourceW = currentPb.sourceSize?.w || DEFAULT_SOURCE_SIZE.w;
-    const sourceH = currentPb.sourceSize?.h || DEFAULT_SOURCE_SIZE.h;
-    const fitScale = sprite.scale.x;
+    // Live update crosshair position clamped to the [0, 1] sprite frame bounds
+    pivotGraphics.x = position.x;
+    pivotGraphics.y = position.y;
 
-    // Formulas:
-    // ax = (localPos.x - sprite.x) / (sourceW * fitScale) + sprite.anchor.x
-    // ay = (localPos.y - sprite.y) / (sourceH * fitScale) + sprite.anchor.y
-    const ax = (localPos.x - sprite.x) / (sourceW * fitScale) + sprite.anchor.x;
-    const ay = (localPos.y - sprite.y) / (sourceH * fitScale) + sprite.anchor.y;
-
-    const clampedX = parseFloat(Math.max(0, Math.min(1, ax)).toFixed(4));
-    const clampedY = parseFloat(Math.max(0, Math.min(1, ay)).toFixed(4));
-
-    // Live update crosshair position during dragging for a responsive feel
-    pivotGraphics.x = localPos.x;
-    pivotGraphics.y = localPos.y;
-
-    dragAnchor = { x: clampedX, y: clampedY };
+    dragAnchor = anchor;
     bus.emit(EV.ANCHOR_DRAG, dragAnchor);
   });
 
-  window.addEventListener('pointerup', () => {
+  const endPivotDrag = (commit) => {
     if (!draggingPivot) return;
     draggingPivot = false;
-    if (pivotGraphics) pivotGraphics.cursor = 'pointer';
-    if (dragAnchor) bus.emit(EV.ANCHOR_DROP, dragAnchor);
+    if (pivotGraphics) {
+      pivotGraphics.cursor = 'pointer';
+      if (!commit && sprite) {
+        pivotGraphics.x = sprite.x;
+        pivotGraphics.y = sprite.y;
+      }
+    }
+    if (commit && dragAnchor) bus.emit(EV.ANCHOR_DROP, dragAnchor);
     dragAnchor = null;
-  }, { signal });
+  };
+
+  window.addEventListener('pointerup', () => endPivotDrag(true), { signal });
+  window.addEventListener('pointercancel', () => endPivotDrag(false), { signal });
+  window.addEventListener('blur', () => endPivotDrag(false), { signal });
 }

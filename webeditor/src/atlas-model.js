@@ -152,6 +152,12 @@ export function resolvePlayback(atlas, unitName) {
 
 /** Set a unit's end behaviour ('loop' | 'hold' | '<stateName>') and republish. */
 export function setOnEnd(atlas, unitName, onEnd) {
+  if (typeof onEnd !== 'string' || !onEnd) return;
+  const units = getUnits(atlas);
+  if (!units.some((u) => u.name === unitName)) return;
+  if (onEnd !== 'loop' && onEnd !== 'hold') {
+    if (onEnd === unitName || !units.some((u) => u.name === onEnd)) return;
+  }
   if (hasControlBlock(atlas) && atlas.states?.[unitName]) {
     const state = atlas.states[unitName];
     state.loop = onEnd === 'loop';
@@ -177,11 +183,16 @@ export function setDuration(atlas, unitName, durationMs) {
   bus.emit(EV.ATLAS_CHANGED, { reason: `duration:${unitName}` });
 }
 
-/** Set one frame's stored duration (ms), as edited in the timeline. */
-export function setFrameDuration(atlas, frameKey, durationMs) {
+/**
+ * Set one frame's playback duration (ms), as edited in the timeline.
+ * When `unitName` names a state with `speed`, scales to stored duration like `setDuration`.
+ */
+export function setFrameDuration(atlas, frameKey, durationMs, unitName) {
   const frame = atlas.frames?.[frameKey];
   if (!frame) return;
-  frame.duration = Math.max(1, Math.round(durationMs));
+  const unit = unitName ? getUnits(atlas).find((u) => u.name === unitName) : null;
+  const speed = (unit?.kind === 'state' && atlas.states?.[unitName]?.speed) || 1;
+  frame.duration = Math.max(1, Math.round(durationMs * speed));
   bus.emit(EV.ATLAS_CHANGED, { reason: `frame-duration:${frameKey}` });
 }
 

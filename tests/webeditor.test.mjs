@@ -10,10 +10,12 @@ import {
   resolvePlayback,
   setDuration,
   setFrameDuration,
+  setOnEnd,
   summariseFrameDurations,
 } from "../webeditor/src/atlas-model.js";
 import { bus, EV } from "../webeditor/src/bus.js";
 import { detectKeyColor, spillMask } from "../webeditor/src/chroma.js";
+import { writeClipboard } from "../webeditor/src/clipboard.js";
 import {
   DEFAULT_ANCHOR,
   DEFAULT_FRAME_DURATION_MS,
@@ -22,10 +24,11 @@ import {
 } from "../webeditor/src/constants.js";
 import { createMockAdapter } from "aibridgejs/mock";
 import { allowedParentOrigin, createStudioHostBridge } from "../webeditor/src/host-bridge.js";
+import { hasShortcutModifier, initKeyboard, isInteractiveTarget } from "../webeditor/src/keyboard.js";
 import { mockAtlas } from "../webeditor/src/mock.js";
 import { resolveStudioMode } from "../webeditor/src/mode.js";
 import { createPreviewRuntime, previewControls, toSpriteGraph, validateAtlas } from "../webeditor/src/runtime.js";
-import { nextZoomScale, zoomAround, ZOOM } from "../webeditor/src/viewport.js";
+import { clampPivotDrag, nextZoomScale, setupViewportInteraction, zoomAround, ZOOM } from "../webeditor/src/viewport.js";
 import { checkVendor, updateVendor } from "../tools/vendor-update.mjs";
 
 // An aispritejs graph whose animationConfig fps implies 167 ms while every frame stores 150 ms.
@@ -487,10 +490,207 @@ test("every import map entry and bare import in the editor resolves to a vendore
   }
 });
 
-test("prompt panels name frames and list task references", async () => {
-  const { demoFramePrompt, frameName, taskText } = await import("../webeditor/src/prompts.js");
+test("prompt panels name frames, resolve actual frame stems, and build 4K row tasks", async () => {
+  const {
+    createPromptSource,
+    demoFramePrompt,
+    demoRowPrompt,
+    frameName,
+    frameStem,
+    planDemoRow,
+    taskText,
+  } = await import("../webeditor/src/prompts.js");
   assert.equal(frameName("swim", 3), "swim_03");
+  assert.equal(frameStem({ animation: "hurt", frames: ["hit_front_00.png", "hit_front_01"] }, 0), "hit_front_00");
+  assert.equal(frameStem({ animation: "hurt", frames: ["hit_front_00.png", "hit_front_01"] }, 1), "hit_front_01");
+  assert.equal(frameStem({ animation: "swim", frames: [] }, 2), "swim_02");
   assert.equal(taskText({ prompt: "Draw it.", references: ["assets/hero/tpose.png"] }), "Draw it.\n\nReferences:\n  assets/hero/tpose.png");
   assert.equal(taskText({ error: "not declared" }), "(no generation task: not declared)");
   assert.match(demoFramePrompt("idle", 0, 4, { w: 64, h: 64 }), /idle_00\.png, frame 1 of 4\..*64x64 PNG/);
+  assert.match(demoFramePrompt("hurt", 0, 2, { w: 64, h: 64 }, "hit_front_00"), /hit_front_00\.png, frame 1 of 2/);
+
+  const rowText = demoRowPrompt("idle", ["idle_front_00", "idle_front_01"], { w: 512, h: 512 });
+  assert.match(rowText, /3840x2560 PNG/);
+  assert.match(rowText, /1\. idle_front_00:/);
+  assert.equal(planDemoRow(4, { w: 512, h: 512 }).warning, null);
+  assert.match(planDemoRow(8, { w: 1024, h: 1024 }).warning ?? "", /enlarged .*x to 1024px/);
+
+  const staticPrompts = createPromptSource({ staticMode: true });
+  const staticRow = await staticPrompts.rowAnimPrompt("demo", "idle", ["idle_00", "idle_01"], { w: 128, h: 128 });
+  assert.equal(staticRow.mode, "row");
+  assert.match(staticRow.text, /3840x2560/);
+  const longFrames = Array.from({ length: 25 }, (_, i) => `idle_${String(i).padStart(2, "0")}`);
+  const fallbackOutline = await staticPrompts.rowAnimPrompt("demo", "idle", longFrames, { w: 128, h: 128 });
+  assert.equal(fallbackOutline.mode, "outline");
+  assert.match(fallbackOutline.warning ?? "", /24 frames/);
+});
+
+test("setOnEnd ignores empty, self or non-existent return targets and setFrameDuration scales by state.speed", () => {
+  const single = normaliseAtlas({
+    assetType: "object",
+    frames: { burn_00: { duration: 100 } },
+    animations: { burn: ["burn_00"] },
+  });
+  assert.deepEqual(captureReasons(() => setOnEnd(single, "burn", "")), []);
+  assert.deepEqual(captureReasons(() => setOnEnd(single, "burn", "(no other state)")), []);
+  assert.deepEqual(captureReasons(() => setOnEnd(single, "burn", "burn")), []);
+  assert.equal(single.animationConfig.burn.onEnd, "loop");
+  assert.deepEqual(captureReasons(() => setOnEnd(single, "burn", "hold")), ["onEnd:burn"]);
+  assert.equal(single.animationConfig.burn.onEnd, "hold");
+
+  const multi = demoAtlas();
+  assert.deepEqual(captureReasons(() => setOnEnd(multi, "hit", "missing")), []);
+  assert.equal(multi.states.hit.onEnd, "idle");
+  assert.deepEqual(captureReasons(() => setOnEnd(multi, "idle", "hit")), ["onEnd:idle"]);
+  assert.equal(multi.states.idle.onEnd, "hit");
+  assert.equal(multi.states.idle.loop, false);
+
+  const fastGraph = normaliseAtlas({
+    frames: { run_00: { duration: 200 }, run_01: { duration: 200 } },
+    animations: { run: ["run_00", "run_01"] },
+    states: { run: { animation: "run", loop: true, speed: 2 } },
+  });
+  setFrameDuration(fastGraph, "run_01", 120, "run");
+  assert.equal(fastGraph.frames.run_01.duration, 240);
+  assert.deepEqual(resolvePlayback(fastGraph, "run").frameDurations, [100, 120]);
+});
+
+test("chroma detection protects partial-alpha native RGBA sheets and rejects neutral/checkerboard borders", () => {
+  // Partial-alpha native RGBA (e.g. a bright effect touching 85% of the border while 15% is transparent).
+  assert.deepEqual(
+    detectKeyColor(border([340, [255, 110, 0, 255]], [60, [0, 0, 0, 0]])),
+    { key: null, reason: "alpha" },
+  );
+  // White, grey, black, light grey/white checkerboard, and dark-mode grey checkerboard are rejected.
+  assert.deepEqual(detectKeyColor(border([400, [255, 255, 255, 255]])), { key: null, reason: "achromatic" });
+  assert.deepEqual(detectKeyColor(border([400, [128, 128, 128, 255]])), { key: null, reason: "achromatic" });
+  assert.deepEqual(detectKeyColor(border([400, [16, 16, 16, 255]])), { key: null, reason: "achromatic" });
+  assert.deepEqual(
+    detectKeyColor(border([200, [255, 255, 255, 255]], [200, [204, 204, 204, 255]])),
+    { key: null, reason: "achromatic" },
+  );
+  assert.deepEqual(
+    detectKeyColor(border([200, [0x66, 0x66, 0x66, 255]], [200, [0x33, 0x33, 0x33, 255]])),
+    { key: null, reason: "achromatic" },
+  );
+});
+
+test("writeClipboard uses navigator.clipboard when available, falls back to execCommand on LAN HTTP, and never throws", async () => {
+  let written = null;
+  const okDirect = await writeClipboard("hello", {
+    navigator: { clipboard: { writeText: async (value) => { written = value; } } },
+  });
+  assert.equal(okDirect, true);
+  assert.equal(written, "hello");
+
+  let appended = null;
+  let removed = false;
+  const fakeDoc = {
+    activeElement: null,
+    body: { appendChild: (el) => { appended = el; } },
+    createElement: () => ({
+      value: "",
+      style: {},
+      setAttribute() {},
+      focus() {},
+      select() {},
+      remove() { removed = true; },
+    }),
+    execCommand: (cmd) => cmd === "copy" && appended?.value === "lan-fallback",
+  };
+  const okFallback = await writeClipboard("lan-fallback", {
+    navigator: { clipboard: { writeText: async () => { throw new Error("NotAllowedError"); } } },
+    document: fakeDoc,
+  });
+  assert.equal(okFallback, true);
+  assert.equal(removed, true);
+
+  const failed = await writeClipboard("no-clipboard", { navigator: {}, document: {} });
+  assert.equal(failed, false);
+});
+
+test("keyboard handler ignores shortcut modifiers and releases held movement keys on blur / hidden tab", () => {
+  assert.equal(hasShortcutModifier({ metaKey: true }), true);
+  assert.equal(hasShortcutModifier({ ctrlKey: true }), true);
+  assert.equal(hasShortcutModifier({ altKey: true }), true);
+  assert.equal(hasShortcutModifier({ shiftKey: true }), false);
+  assert.equal(isInteractiveTarget({ closest: (sel) => (sel.includes("select") ? {} : null) }), true);
+  assert.equal(isInteractiveTarget({ closest: () => null }), false);
+
+  const doc = new EventTarget();
+  doc.hidden = false;
+  const win = new EventTarget();
+  const sent = [];
+  const highlights = [];
+  const fsm = { can: () => true, send: (ev) => sent.push(ev) };
+  const kb = initKeyboard(fsm, (key, on) => highlights.push([key, on]), { document: doc, window: win });
+
+  // Cmd+S / Ctrl+W / Alt+A must not trigger movement.
+  const keyEvent = (type, init) => Object.assign(new Event(type), init);
+  doc.dispatchEvent(keyEvent("keydown", { key: "s", metaKey: true }));
+  doc.dispatchEvent(keyEvent("keydown", { key: "w", ctrlKey: true }));
+  doc.dispatchEvent(keyEvent("keydown", { key: "a", altKey: true }));
+  assert.deepEqual(sent, []);
+
+  // Holding W starts movement; window blur releases W, clears highlight, and sends STOP.
+  doc.dispatchEvent(keyEvent("keydown", { key: "w" }));
+  assert.deepEqual(sent, ["MOVE_UP"]);
+  win.dispatchEvent(new Event("blur"));
+  assert.deepEqual(sent, ["MOVE_UP", "STOP"]);
+  assert.deepEqual(highlights, [["w", true], ["w", false]]);
+
+  // Hidden tab also releases held movement keys.
+  doc.dispatchEvent(keyEvent("keydown", { key: "d" }));
+  doc.hidden = true;
+  doc.dispatchEvent(new Event("visibilitychange"));
+  assert.deepEqual(sent, ["MOVE_UP", "STOP", "MOVE_RIGHT", "STOP"]);
+  kb.destroy();
+});
+
+test("clampPivotDrag bounds the crosshair to [0, 1] and viewport panning tracks window pointer events", () => {
+  const inside = clampPivotDrag({ x: 260, y: 310 }, { x: 250, y: 300 }, { x: 0.5, y: 0.5 }, { w: 100, h: 100 }, 2);
+  assert.deepEqual(inside, { anchor: { x: 0.55, y: 0.55 }, position: { x: 260, y: 310 } });
+
+  const outside = clampPivotDrag({ x: -500, y: 900 }, { x: 250, y: 300 }, { x: 0.5, y: 0.5 }, { w: 100, h: 100 }, 2);
+  assert.deepEqual(outside.anchor, { x: 0, y: 1 });
+  assert.deepEqual(outside.position, { x: 150, y: 400 });
+
+  const canvas = new EventTarget();
+  canvas.style = { cursor: "default" };
+  canvas.getBoundingClientRect = () => ({ left: 0, top: 0 });
+  const win = new EventTarget();
+  const viewport = { x: 10, y: 20, scale: { x: 1, set(v) { this.x = v; } } };
+  const ac = new AbortController();
+  setupViewportInteraction(canvas, viewport, ac.signal, win);
+
+  canvas.dispatchEvent(Object.assign(new Event("pointerdown"), { button: 1, pointerId: 7, clientX: 100, clientY: 100 }));
+  assert.equal(canvas.style.cursor, "grabbing");
+  // Pointer moves past the canvas edge on window:
+  win.dispatchEvent(Object.assign(new Event("pointermove"), { pointerId: 7, clientX: 145, clientY: 70 }));
+  assert.deepEqual([viewport.x, viewport.y], [55, -10]);
+  win.dispatchEvent(Object.assign(new Event("pointercancel"), { pointerId: 7 }));
+  assert.equal(canvas.style.cursor, "default");
+  win.dispatchEvent(Object.assign(new Event("pointermove"), { pointerId: 7, clientX: 200, clientY: 200 }));
+  assert.deepEqual([viewport.x, viewport.y], [55, -10]);
+  ac.abort();
+});
+
+test("unitControl sets an explicit initial state (ready for aispritejs 0.7.x integer-like state names) and HTML/CSS polish holds", async () => {
+  const numericAnimAtlas = normaliseAtlas({
+    assetType: "object",
+    frames: { f0: { duration: 100 } },
+    animations: { "0": ["f0"] },
+  });
+  const graph = toSpriteGraph(numericAnimAtlas);
+  assert.equal(graph.initial, "0");
+  validateAtlas(numericAnimAtlas);
+
+  const html = await readWebeditor("index.html");
+  assert.equal(/\<img\b[^>]*\bsrc=""/.test(html), false, "no img element has an invalid empty src attribute");
+  assert.match(html, /id="btn-copy-agent-row-task"/);
+
+  const css = await readWebeditor("style.css");
+  assert.match(css, /#frame-regen,\s*#frame-copy-path\s*\{[^}]*width:\s*auto\s*!important/);
+  assert.match(css, /\.btn\.copied/);
+  assert.match(css, /\.slider::-moz-range-thumb/);
 });
