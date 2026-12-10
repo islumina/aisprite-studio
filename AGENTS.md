@@ -38,12 +38,13 @@ If omitted, defaults to `character`.
 - Row task: `assets/{name}/raw/{animation}.png`, one picture with every pose of the animation. `aisprite_studio_submit_generated_row` keys it, finds exactly the declared number of poses by content, and writes them as frames at one shared scale, or writes nothing and says what it found.
 - Frame task: `assets/{name}/frames/{action}_{direction}_{index:02d}.png` (`{action}_{index:02d}.png` without a direction).
 
-**Choosing a mode**: row tasks keep identity, scale, and palette more consistent because the poses are drawn together. Each pose gets a slot of the 1536×1024 canvas, so the row task warns when a pose must be enlarged more than 1.25× to reach `frame_size`; prefer frame tasks then.
+**Choosing a mode**: row tasks keep identity, scale, and palette more consistent because the poses are drawn together. Each pose gets a slot of the row canvas (defaults to 4K `3840×2560`; configurable via `row_resolution: 4k | 2k | 1k`), so the row task warns when a pose must be enlarged more than 1.25× to reach `frame_size`; prefer frame tasks then.
 
 **Constraints**:
 - When generating the initial T-Pose / reference image, prompt for "FLAT EVEN LIGHTING" and "ABSOLUTELY NO SHADOWS" (no body shadows, no ground plane shadow). This is crucial to prevent baking unwanted lighting into subsequent frames.
-- Paint the background as one flat, solid chroma colour (green, or blue for a mostly green subject). The pipeline measures the painted colour per frame, so an off-spec shade is fine, but gradients, floors, shadows, or scenery make the frame unkeyable and QA rejects it.
-- MUST explicitly prompt to prevent color spill from the background (e.g. "Ensure there is NO green/blue tint or spill on the character's body or clothing. Perfect original colors"). The character must NOT be interfered with by the blue/green screen.
+- **Background mode (`background: transparent | chroma`, default `transparent`)**:
+  - `transparent` (default, e.g. Gemini Nano Banana 3 with `imageConfig.background = "TRANSPARENT"`): emit a true 4-channel RGBA PNG with real alpha transparency and NEVER draw a grey/white checkerboard or solid backdrop. The pipeline snaps near-zero alpha to 0 and zeroes hidden RGB channels automatically.
+  - `chroma` (fallback for hosts without native alpha): paint one flat, solid chroma colour (green, or blue for a mostly green subject) with NO colour spill on the subject. Gradients, floors, shadows, or scenery make the frame unkeyable and QA rejects it.
 - MUST use the connected host's native image-editing capability with the returned PNG references, not pure text-to-image
 - MUST NOT add direct model API calls or API keys to this repository. Obtain the task through MCP, generate with the host capability, then submit through MCP.
 - Frame tasks MUST output a 1:1 square PNG matching `frame_size` from `request.yml`; row tasks output the canvas size the task states
@@ -139,6 +140,8 @@ character: chest           # asset identifier
 style: 3d cartoon game     # art style descriptor
 frame_size: 1024           # px, square
 asset_type: object         # character | object | effect (default: character)
+background: transparent    # transparent (default, e.g. Gemini Nano Banana 3) | chroma
+row_resolution: 4k         # 4k (default 3840x2560) | 2k | 1k
 
 animations:
   - action: open

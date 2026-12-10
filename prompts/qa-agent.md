@@ -60,9 +60,10 @@ Does the frame match the expected action, direction, and frame phase?
 - **FAIL if bounding box dramatically changed** (±20% tolerance)
 
 ### 3. Background Cleanliness (Warning)
-- Background should be one solid chroma colour (green, or blue for a mostly green subject). Deterministic QA already fails frames whose background cannot be keyed.
-- Flag if: gradients present, shadow on ground, subject bleeding into background
-- **WARN** (don't fail) — chroma key can usually handle minor issues
+- For `background: transparent` (default): background must be true alpha transparency (4-channel RGBA PNG) with clean edges, no drawn grey/white checkerboard, no white halo, and no stray semi-transparent haze. Deterministic QA already fails frames with opaque or drawn-checkerboard backgrounds.
+- For `background: chroma`: background should be one solid chroma colour (green, or blue for a mostly green subject). Deterministic QA already fails frames whose background cannot be keyed.
+- Flag if: gradients present, shadow on ground, subject bleeding into background, or faint residue around the silhouette
+- **WARN** (don't fail) — minor edge cleanup is handled downstream, while opaque backdrops or checkerboards are deterministic failures
 
 ### 4. Framing (Warning)
 - Subject should be roughly centred

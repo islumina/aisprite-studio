@@ -35,6 +35,8 @@ MIN_BORDER_SHARE = 0.5
 MIN_KEY_SATURATION = 64.0
 # Keyed alpha below this is snapped to fully transparent.
 MIN_ALPHA = 8 / 255
+# Integer alpha threshold matching MIN_ALPHA (used for native/pre-keyed RGBA detection and cleanup).
+TRANSPARENT_ALPHA = 8
 # Below this RGB distance between subject and key, the projection is unstable.
 MIN_SUBJECT_KEY_DISTANCE = 64.0
 
@@ -58,8 +60,46 @@ def border_pixels(array: np.ndarray) -> np.ndarray:
 
 
 def has_transparent_background(rgba: np.ndarray) -> bool:
-    """True when most of the border is already transparent (a pre-keyed frame)."""
-    return float((border_pixels(rgba)[:, 3] < 255).mean()) >= MIN_BORDER_SHARE
+    """True when most of the border is already transparent (a pre-keyed or native RGBA frame)."""
+    return float((border_pixels(rgba)[:, 3] <= TRANSPARENT_ALPHA).mean()) >= MIN_BORDER_SHARE
+
+
+def sanitize_alpha(rgba: np.ndarray) -> np.ndarray:
+    """Snap near-zero alpha to 0 and zero hidden RGB in fully transparent pixels.
+
+    Native RGBA generators (such as Gemini Nano Banana 3) can leave non-zero RGB
+    values where alpha == 0, which inflates PNG/WebP sizes, breaks frame
+    deduplication, and causes coloured fringes under linear texture filtering.
+    """
+    out = rgba.copy()
+    out[out[..., 3] < TRANSPARENT_ALPHA] = 0
+    return out
+
+
+def has_checkerboard_background(rgb: np.ndarray) -> bool:
+    """True when an opaque border looks like a drawn grey/white transparency checkerboard."""
+    border = border_pixels(rgb).astype(np.float32)
+    if len(border) < 16:
+        return False
+    # Checkerboards are light, achromatic (low saturation) and bimodal.
+    spread = border.max(axis=1) - border.min(axis=1)
+    if float((spread < 24.0).mean()) < 0.85:
+        return False
+    luma = border.mean(axis=1)
+    if float(np.percentile(luma, 10)) < 110.0:
+        return False
+    low = float(np.percentile(luma, 25))
+    high = float(np.percentile(luma, 75))
+    if high - low < 20.0:
+        return False
+    near_mode = (np.abs(luma - low) <= 16.0) | (np.abs(luma - high) <= 16.0)
+    if float(near_mode.mean()) < 0.80:
+        return False
+    # Count alternating transitions along the top and bottom edges.
+    top_luma = rgb[0].astype(np.float32).mean(axis=1)
+    bot_luma = rgb[-1].astype(np.float32).mean(axis=1)
+    transitions = int((np.abs(np.diff(top_luma)) >= 20.0).sum() + (np.abs(np.diff(bot_luma)) >= 20.0).sum())
+    return transitions >= 4
 
 
 def key_family(key: np.ndarray) -> str:
@@ -75,6 +115,8 @@ def measure_key(rgb: np.ndarray) -> np.ndarray:
 
     Raises ChromaKeyError when the border is not dominated by one saturated colour.
     """
+    if has_checkerboard_background(rgb):
+        raise ChromaKeyError("border looks like a drawn checkerboard, not real alpha transparency")
     border = border_pixels(rgb).astype(np.float32)
     bins = border.astype(np.int32) // 16
     codes = bins[:, 0] * 256 + bins[:, 1] * 16 + bins[:, 2]
@@ -201,14 +243,14 @@ def _shift(array: np.ndarray, step: int, axis: int) -> np.ndarray:
 
 
 def key_image(image: Image.Image) -> tuple[Image.Image, np.ndarray | None]:
-    """Remove the chroma-key background from one frame.
+    """Remove the chroma-key background from one frame, or sanitise a native RGBA frame.
 
     Returns the keyed RGBA image and the key colour used, or None when the frame
-    already had a transparent background and was returned unchanged.
+    already had a transparent background (snapping near-zero alpha and zeroing hidden RGB).
     """
     rgba = np.asarray(image.convert("RGBA"))
     if has_transparent_background(rgba):
-        return Image.fromarray(rgba), None
+        return Image.fromarray(sanitize_alpha(rgba)), None
     key = measure_key(rgba[..., :3])
     return Image.fromarray(remove_key(rgba, analyse(rgba[..., :3], key))), key
 

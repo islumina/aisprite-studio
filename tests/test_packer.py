@@ -149,6 +149,20 @@ class PackerTests(unittest.TestCase):
             atlas = packer.pack(asset, request)
             self.assertEqual(atlas["frames"]["burn_loop_00"]["anchor"], {"x": 0.5, "y": 0.5})
 
+    def test_native_rgba_hidden_rgb_sanitises_for_trim_and_dedup(self) -> None:
+        request = {"frame_size": 32, "animations": [{"action": "idle", "direction": "front", "frames": 2}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            asset = Path(tmp) / "hero"
+            (asset / "frames").mkdir(parents=True)
+            for idx, dirty in enumerate(((255, 10, 20), (10, 255, 200))):
+                rgba = np.zeros((32, 32, 4), dtype=np.uint8)
+                rgba[..., :3] = dirty  # non-zero RGB under alpha == 0 (Nano Banana 3 quirk)
+                rgba[8:24, 8:24] = (30, 90, 250, 255)
+                Image.fromarray(rgba).save(asset / "frames" / f"idle_front_{idx:02d}.png")
+            atlas = packer.pack(asset, request)
+            self.assertEqual(atlas["frames"]["idle_front_00"]["frame"], atlas["frames"]["idle_front_01"]["frame"])
+            self.assertTrue(atlas["frames"]["idle_front_00"]["trimmed"])
+
 
 if __name__ == "__main__":
     unittest.main()

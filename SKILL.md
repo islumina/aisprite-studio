@@ -104,7 +104,7 @@ Packer 只接受 `qa-report.json` 同時滿足 `overall: pass` 與 `visual_qa.st
 ### 步驟 2：建立原初參考圖 (T-Pose / Reference Image)
 1. 建立目錄 `assets/{name}/`。
 2. 依資產類型產生參考圖：
-   - **人物角色**：呼叫 `aisprite_studio_get_reference_task`，透過 image-capable host 產生單一純色背景（綠色 `#00FF00`；主體偏綠時用藍色 `#0000FF`）的 `tpose.png`，再由 `aisprite_studio_submit_reference` 驗證並提交。
+   - **人物角色**：呼叫 `aisprite_studio_get_reference_task`，透過 image-capable host 產生原生透明背景 RGBA PNG（預設，例如 Gemini Nano Banana 3 開啟 `background: TRANSPARENT`；不支援原生透明時於 `request.yml` 設 `background: chroma` 改用單一綠／藍幕）的 `tpose.png`，再由 `aisprite_studio_submit_reference` 驗證並提交。
    - **非人物資產（物品/特效）**：若使用者有附圖，儲存為 `tpose.png`（或 `input.png`）；若無附圖，依描述產生靜態原初圖片存為 `tpose.png`。
 
 ### 步驟 3：撰寫資產規格 (`request.yml`)
@@ -113,6 +113,8 @@ character: chest
 style: 3d cartoon game style
 frame_size: 1024
 asset_type: object        # character | object | effect，預設 character
+background: transparent   # transparent（預設，適用 Gemini Nano Banana 3）| chroma
+row_resolution: 4k        # 4k（預設 3840x2560）| 2k | 1k
 animations:
   - action: open
     direction: front      # 可選；沒有朝向的主體留空
@@ -124,7 +126,7 @@ animations:
 ```
 
 ### 步驟 4：依動作描述進行影格生成
-- **Row task（優先）**：呼叫 `aisprite_studio_get_row_task`，用回傳的參考圖與有編號的 layout guide，把整個動畫畫在一張圖上，再以 `aisprite_studio_submit_generated_row` 提交。pipeline 會依內容切出影格，數量不符時整批拒收並說明找到幾個。若回傳的 `warning` 指出姿勢需要放大超過 1.25 倍，改用 frame task。
+- **Row task（優先）**：呼叫 `aisprite_studio_get_row_task`，用回傳的參考圖與有編號的 layout guide（預設 4K `3840×2560`、透明底），把整個動畫畫在一張圖上，再以 `aisprite_studio_submit_generated_row` 提交。pipeline 會清理透明通道並依內容切出影格，數量不符時整批拒收並說明找到幾個。若回傳的 `warning` 指出姿勢需要放大超過 1.25 倍，改用 frame task。
 - **Frame task**：呼叫 `aisprite_studio_get_generation_task` 取得精確 prompt 與 PNG references，產圖後以 `aisprite_studio_submit_generated_frame` 驗證尺寸、檔名與 PNG 並原子寫入。
 - **必須使用 host 的圖片編輯模式**並傳入所有回傳的 references，不可改用純文字生圖。
 - 強調維持背景/物品主體靜止，僅對變動部分（光效、火焰等）微調。

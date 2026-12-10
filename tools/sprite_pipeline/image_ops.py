@@ -89,7 +89,7 @@ def analyse_frame(path: Path) -> FrameAnalysis | None:
     key = None
     try:
         if chroma.has_transparent_background(rgba):
-            keyed = rgba
+            keyed = chroma.sanitize_alpha(rgba)
         else:
             key = chroma.measure_key(rgba[..., :3])
             keyed = chroma.remove_key(rgba, chroma.analyse(rgba[..., :3], key))

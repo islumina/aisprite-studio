@@ -15,12 +15,12 @@ export function taskText(task) {
 }
 
 export function demoAnimPrompt(animName) {
-  return `Preview-only demo: create a coherent ${animName} animation for the same subject. Keep identity, scale, palette, framing, and baseline stable across every frame. Use a flat chroma background, even lighting, no shadows, no scenery, and no detached effects. The hosted Playground cannot accept files; use the local MCP server for a real asset task.`;
+  return `Preview-only demo: create a coherent ${animName} animation for the same subject. Keep identity, scale, palette, framing, and baseline stable across every frame. Use a true transparent RGBA PNG background (never a drawn checkerboard) or a flat chroma backdrop, even lighting, no shadows, no scenery, and no detached effects. The hosted Playground cannot accept files; use the local MCP server for a real asset task.`;
 }
 
 /** @param {{ w: number, h: number }} size  Untrimmed frame size. */
 export function demoFramePrompt(animName, frameIdx, total, size) {
-  return `Preview-only demo: generate ${frameName(animName, frameIdx)}.png, frame ${frameIdx + 1} of ${total}. ${demoPose(animName, frameIdx, total)} Output exactly ${size.w}x${size.h} PNG on a flat chroma background with even lighting, no shadows, no scenery, and no detached effects. Keep identity, scale, palette, framing, and baseline stable. The hosted Playground cannot accept files; use the local MCP server for a validated task.`;
+  return `Preview-only demo: generate ${frameName(animName, frameIdx)}.png, frame ${frameIdx + 1} of ${total}. ${demoPose(animName, frameIdx, total)} Output exactly ${size.w}x${size.h} PNG (4-channel RGBA with a true transparent background, never a drawn checkerboard) with even lighting, no shadows, no scenery, and no detached effects. Keep identity, scale, palette, framing, and baseline stable. The hosted Playground cannot accept files; use the local MCP server for a validated task.`;
 }
 
 function demoPose(animName, frameIdx, total) {

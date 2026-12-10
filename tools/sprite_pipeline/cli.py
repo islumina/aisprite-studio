@@ -90,6 +90,10 @@ def _load_request(asset_dir: Path) -> dict:
         raise SystemExit(f"Invalid animations in {req_path}")
     if "character" in data:
         identifier(data["character"], "character")
+    if "background" in data and data["background"] not in ("transparent", "chroma"):
+        raise SystemExit(f"Invalid background in {req_path}: expected 'transparent' or 'chroma'")
+    if "row_resolution" in data and data["row_resolution"] not in ("1k", "2k", "4k"):
+        raise SystemExit(f"Invalid row_resolution in {req_path}: expected '1k', '2k' or '4k'")
     for animation in data["animations"]:
         if not isinstance(animation, dict):
             raise SystemExit(f"Invalid animation in {req_path}")
@@ -198,6 +202,7 @@ def _cmd_qa(args: argparse.Namespace) -> None:
         expected_size=expected_size,
         skip_vision=args.skip_vision,
         asset_type=request.get("asset_type", "character"),
+        background=request.get("background", "transparent"),
     )
 
     out_path = args.asset_dir / "qa-report.json"

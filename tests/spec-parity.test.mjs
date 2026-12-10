@@ -64,6 +64,14 @@ test("CLI and MCP enforce the same identifier alphabet, types and lengths", asyn
       cases.push(request);
     }
   }
+  for (const [field, values] of [
+    ["background", ["transparent", "chroma", "green", "", null, 42]],
+    ["row_resolution", ["1k", "2k", "4k", "8k", "4K", "", null, 4]],
+  ]) {
+    for (const value of values) {
+      cases.push({ animations: [{ action: "idle" }], [field]: value });
+    }
+  }
   const script = `import json, sys, tempfile
 from pathlib import Path
 from tools.sprite_pipeline.cli import _load_request

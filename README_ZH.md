@@ -12,10 +12,10 @@ AI Sprite Studio 是一個專為遊戲美術資產設計的開發平台，支援
 ## 核心功能
 
 1. **AI 輔助動態影格生成**：透過 MCP 連接的 image-capable agent 產圖。repo 不保存任何模型 API key，由 host 負責生圖。
-   - **Row task**：agent 在一張圖裡畫完整個動畫的所有姿勢，搭配有編號的 layout guide。並排繪製能讓角色樣貌、比例與色盤更一致。pipeline 依內容找出姿勢，數量與宣告不符就拒收，並以同一個縮放比例放進每一格。
-   - **Frame task**：一次一格，附上參考圖、frame 0 與前一格。`frame_size` 較大時比較適合，因為 row 模式需要放大每個姿勢。
-2. **去背（Chroma Key）**：每一格的背景色都從該格自己的邊框量測（生圖模型很少畫出精確色碼），去除後再把邊緣像素與疊在綠幕上的光暈從背景色中還原出來，邊緣保有原本的顏色。背景若不是單一、飽和的純色，就直接拒絕，不會猜。
-3. **Deterministic QA、分數與修復提示**：逐格檢查檔案格式、尺寸、能否去背、覆蓋率與重心偏移；逐動畫檢查重複影格、沒有動作、比例漂移、色彩漂移與貼邊裁切。每個動畫有 0–100 分與可直接交給生圖 agent 的修復提示。visual approval 仍是獨立的關卡。
+   - **Row task**：agent 在一張圖裡畫完整個動畫的所有姿勢，搭配有編號的 layout guide（預設 4K `3840×2560`，可用 `row_resolution: 4k | 2k | 1k` 切換）。並排繪製能讓角色樣貌、比例與色盤更一致。pipeline 依內容找出姿勢，數量與宣告不符就拒收，並以同一個縮放比例放進每一格。
+   - **Frame task**：一次一格，附上參考圖、frame 0 與前一格。適合 25–240 格長動畫，或 row 模式需要放大姿勢時使用。
+2. **原生透明 PNG 與去背（Chroma Key）雙模式**：預設支援原生 4 通道 RGBA 透明背景 PNG（`background: transparent`，例如 Gemini Nano Banana 3 的 `background: TRANSPARENT`），自動清理微透明雜訊並將 `alpha == 0` 的隱藏 RGB 歸零以避免雜邊與檔案膨脹，並拒絕假灰白棋盤格背景。對不支援原生透明的 host（`background: chroma`），會自動量測每格邊框色去背並還原邊緣與光暈色。
+3. **Deterministic QA、分數與修復提示**：逐格檢查檔案格式、尺寸、透明度／去背品質（含假棋盤格偵測）、覆蓋率與重心偏移；逐動畫檢查重複影格、沒有動作、比例漂移、色彩漂移與貼邊裁切。每個動畫有 0–100 分與可直接交給生圖 agent 的修復提示。visual approval 仍是獨立的關卡。
 4. **合圖打包器**：去背後的影格先 trim，完全相同的影格共用同一塊 rect，再以 shelf packing 加上間距打包成 WebP 合圖。`atlas.json` 可直接給 PixiJS 讀取，也因為帶有 Aseprite `frameTags`，可以用 Phaser 的 `load.aseprite` 載入。重新打包時會保留在 editor 調好的 anchor、duration 與 state graph。
 5. **互動式 PixiJS Web 編輯器**：
    - **可視化時間軸**：支援單影格自訂播放時長，即時預覽。
@@ -65,11 +65,11 @@ npm run serve
 #### 步驟 A：準備資產資料夾
 1. 建立 `assets/my_hero/`。
 2. 新增 `assets/my_hero/request.yml`（格式見下方）。
-3. 放入原初參考圖 `assets/my_hero/tpose.png`：乾淨的正面中性姿勢，背景為單一純色（綠色；主體偏綠時用藍色）。MCP 的 reference task 可以產生或修復它。
+3. 放入原初參考圖 `assets/my_hero/tpose.png`：乾淨的正面中性姿勢，建議使用原生透明背景 RGBA PNG（預設，如 Gemini Nano Banana 3），或於 `background: chroma` 模式下使用單一純色背景。MCP 的 reference task 可以產生或修復它。
 
 #### 步驟 B：交給 image-capable agent 生成影格
 連接本機 MCP server 後，二選一：
-- **Row**：呼叫 `aisprite_studio_get_row_task`，用回傳的參考圖與 layout guide 把整個動畫畫在一張圖上，再以 `aisprite_studio_submit_generated_row` 提交。
+- **Row**：呼叫 `aisprite_studio_get_row_task`，用回傳的參考圖與 layout guide（預設 4K `3840×2560`）把整個動畫畫在一張圖上，再以 `aisprite_studio_submit_generated_row` 提交。
 - **Frame**：呼叫 `aisprite_studio_get_generation_task`，用所有回傳的參考圖產生該影格，再以 `aisprite_studio_submit_generated_frame` 提交。
 
 每個 row task 最多支援 24 格。超過 6 格，或姿勢需要放大超過 1.25 倍時，都會出現放大警告。25–240 格的動畫請使用 frame task。`frame_size` 為 4096 時，保留 24 格 RGBA 影格需要 24 × 4096² × 4 bytes = 1.5 GiB，另需影格擷取時的工作記憶體。沒有 MCP 的 host 可以用 `npm run plan -- assets/my_hero` 印出所有待生成的 frame task，或使用 editor 的 **Copy active frame task**，產圖後交給已連線 MCP 的 agent 提交。
@@ -96,6 +96,8 @@ character: chest           # 資產識別名稱
 style: 3d cartoon game     # 美術風格描述
 frame_size: 1024           # px，正方形
 asset_type: object         # character | object | effect（預設 character）
+background: transparent    # transparent（預設，適用 Gemini Nano Banana 3）| chroma
+row_resolution: 4k         # 4k（預設 3840x2560）| 2k | 1k
 
 animations:
   - action: open
@@ -114,7 +116,7 @@ animations:
 ## AI 助理協同指南（適用於新 Session）
 
 > [!IMPORTANT]
-> **平台支援**：目前本專案僅在 **macOS** 上驗證過。
+> **平台支援**：已在 **macOS** 與 **Linux**（Ubuntu CI）上驗證通過。Windows 尚未測試。
 
 在工作區中開啟 Codex、Claude、Gemini、Antigravity 或其他 coding agent 的新 Session 時，可使用以下提示詞進入相同工作流。
 

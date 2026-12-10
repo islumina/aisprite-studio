@@ -40,5 +40,8 @@ jobs:
       - name: Test
         run: npm test
 
+      - name: Check committed MCP server build
+        run: git diff --exit-code -- mcp-server/dist
+
       - name: Vendor check
         run: npm run vendor:check

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { lstat, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
@@ -9,7 +10,7 @@ import { ASSET_ID, RequestSchema, frameName, frameSpecs } from "./request.js";
 export { animationName, frameName, frameSpecs } from "./request.js";
 export { poseFor } from "./prompts.js";
 const FRAME_ID = /^[A-Za-z0-9_-]{1,160}$/;
-const MAX_PNG_BYTES = 20 * 1024 * 1024;
+const MAX_PNG_BYTES = 32 * 1024 * 1024;
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 function safeId(value, label, pattern = ASSET_ID) {
     if (!pattern.test(value))
@@ -219,13 +220,13 @@ export async function submitFrame(root, asset, frameName, encoded, replace) {
 async function savePng(root, target, encoded, frameSize, replace, label) {
     const payload = encoded.replace(/^data:image\/png;base64,/, "");
     if (payload.length > Math.ceil(MAX_PNG_BYTES * 4 / 3) + 8)
-        throw new Error("PNG exceeds the 20 MiB limit.");
+        throw new Error("PNG exceeds the 32 MiB limit.");
     if (payload.length === 0 || payload.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(payload)) {
         throw new Error("PNG payload must be canonical base64 data.");
     }
     const buffer = Buffer.from(payload, "base64");
     if (buffer.length > MAX_PNG_BYTES)
-        throw new Error("PNG exceeds the 20 MiB limit.");
+        throw new Error("PNG exceeds the 32 MiB limit.");
     const dimensions = parsePng(buffer);
     if (frameSize === null) {
         if (Math.min(dimensions.width, dimensions.height) < 64 || Math.max(dimensions.width, dimensions.height) > 4096) {
@@ -248,9 +249,15 @@ async function savePng(root, target, encoded, frameSize, replace, label) {
         }
         return { path: path.relative(root, target), bytes: buffer.length, ...dimensions };
     }
-    const temporary = `${target}.agent-${process.pid}.tmp`;
-    await writeFile(temporary, buffer, { flag: "wx" });
-    await rename(temporary, target);
+    const temporary = `${target}.agent-${process.pid}-${randomUUID()}.tmp`;
+    try {
+        await writeFile(temporary, buffer, { flag: "wx" });
+        await rename(temporary, target);
+    }
+    catch (error) {
+        await unlink(temporary).catch(() => { });
+        throw error;
+    }
     return { path: path.relative(root, target), bytes: buffer.length, ...dimensions };
 }
 export async function submitReference(root, asset, encoded, replace) {

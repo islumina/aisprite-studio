@@ -166,35 +166,54 @@ async function rowFixture(): Promise<string> {
   return root;
 }
 
-function drawRow(root: string, poses: number, slots = 2): string {
+function drawRow(root: string, poses: number, slots = 2, resolution = "1k", background = "transparent"): string {
   const script = [
     "import base64, io, sys",
-    "from PIL import ImageDraw",
+    "import numpy as np",
+    "from PIL import Image, ImageDraw",
     "from tools.sprite_pipeline import row",
-    "layout = row.plan_layout(int(sys.argv[1]))",
-    "image = row.draw_guide(layout, 'character')",
+    "canvas = row.canvas_for_resolution(sys.argv[3])",
+    "layout = row.plan_layout(int(sys.argv[1]), canvas=canvas)",
+    "bg = sys.argv[4]",
+    "if bg == 'chroma':",
+    "    image = row.draw_guide(layout, 'character', background='chroma')",
+    "    fill = (200, 40, 40)",
+    "else:",
+    "    image = Image.new('RGBA', layout.canvas, (0, 0, 0, 0))",
+    "    fill = (200, 40, 40, 255)",
     "draw = ImageDraw.Draw(image)",
     "x0, y0 = layout.origin",
     "for i in range(int(sys.argv[2])):",
     "    left = x0 + (i % layout.columns) * layout.slot + layout.slot // 3",
     "    top = y0 + (i // layout.columns) * layout.slot + layout.slot // 4",
-    "    draw.rectangle((left, top, left + layout.slot // 3, top + layout.slot // 2), fill=(200, 40, 40))",
+    "    draw.rectangle((left, top, left + layout.slot // 3, top + layout.slot // 2), fill=fill)",
     "buffer = io.BytesIO(); image.save(buffer, 'PNG'); print(base64.b64encode(buffer.getvalue()).decode())",
   ].join("\n");
-  return execFileSync("python3", ["-c", script, String(slots), String(poses)], { cwd: root, encoding: "utf8" }).trim();
+  return execFileSync("python3", ["-c", script, String(slots), String(poses), resolution, background], { cwd: root, encoding: "utf8" }).trim();
 }
 
-test("returns a row task with the identity reference and a layout guide", async () => {
+test("returns a row task with 4K transparent defaults and supports chroma fallback", async () => {
   const root = await rowFixture();
   const task = await getRowTask(root, "hero");
   assert.equal(task.animation, "idle_front");
   assert.deepEqual(task.frames, ["idle_front_00", "idle_front_01"]);
   assert.deepEqual([task.layout.columns, task.layout.rows], [2, 1]);
+  assert.deepEqual(task.layout.canvas, [3840, 2560]);
   assert.equal(task.warning, null);
   assert.match(task.prompt, /Draw all 2 frames of the 'idle' animation/);
+  assert.match(task.prompt, /3840x2560/);
+  assert.match(task.prompt, /transparent/i);
   assert.match(task.prompt, /1\. idle_front_00: neutral resting pose/);
   assert.equal(task.reference_paths.length, 2);
   await access(task.reference_paths[1]!);
+
+  await writeFile(
+    path.join(root, "assets", "hero", "request.yml"),
+    JSON.stringify({ frame_size: 64, background: "chroma", row_resolution: "1k", animations: [{ action: "idle", direction: "front", frames: 2 }] }),
+  );
+  const chromaTask = await getRowTask(root, "hero");
+  assert.deepEqual(chromaTask.layout.canvas, [1536, 1024]);
+  assert.match(chromaTask.prompt, /green screen/);
 });
 
 test("writes a submitted row as frames, and names the mismatch when it cannot", async () => {
@@ -211,6 +230,19 @@ test("writes a submitted row as frames, and names the mismatch when it cannot", 
   assert.deepEqual(frame, { width: 64, height: 64 });
   await assert.rejects(submitRow(root, "hero", "idle_front", drawRow(root, 2), false), /already exist/);
   await assert.rejects(submitRow(root, "hero", "walk_front", drawRow(root, 2), false), /not declared/);
+});
+
+test("supports concurrent replace writes without temp filename collision", async () => {
+  const root = await fixture();
+  const encoded = png(64, 64).toString("base64");
+  const results = await Promise.all([
+    submitFrame(root, "hero", "idle_front_00", encoded, true),
+    submitFrame(root, "hero", "idle_front_00", encoded, true),
+    submitFrame(root, "hero", "idle_front_00", encoded, true),
+  ]);
+  assert.equal(results.length, 3);
+  const files = await readdir(path.join(root, "assets", "hero", "frames"));
+  assert.deepEqual(files, ["idle_front_00.png"]);
 });
 
 test("summarises a QA report into scores, hints and failing frames", () => {
@@ -271,15 +303,15 @@ test("runs deterministic QA and summarises the report it wrote", async () => {
   assert.deepEqual(summary.failing_frames.map((frame) => frame.frame), ["idle_front_01"]);
 });
 
-test("warns at 7 frames and accepts a full 24-frame row", async () => {
+test("warns at 7 frames, warns on upscale at 4K/1024px, and accepts a full 24-frame row", async () => {
   const root = await rowFixture();
   const request = path.join(root, "assets", "hero", "request.yml");
-  for (const [frames, frame_size] of [[6, 64], [7, 64], [7, 512], [24, 64]] as const) {
+  for (const [frames, frame_size] of [[6, 1024], [7, 64], [7, 1024], [24, 64]] as const) {
     await writeFile(request, JSON.stringify({ frame_size, animations: [{ action: "idle", frames }] }));
     const task = await getRowTask(root, "hero");
     assert.equal(task.frames.length, frames);
     if (frames === 6) assert.equal(task.warning, null);
-    else if (frame_size === 512) assert.match(task.warning ?? "", /enlarged .*x to 512px/);
+    else if (frame_size === 1024) assert.match(task.warning ?? "", /enlarged .*x to 1024px/);
     else assert.match(task.warning ?? "", /more than 6 frames/);
     if (frames === 24) {
       const result = await submitRow(root, "hero", "idle", drawRow(root, frames, frames), false);

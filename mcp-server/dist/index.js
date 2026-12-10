@@ -10,11 +10,11 @@ const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 const ROOT = path.resolve(process.env.AISPRITE_STUDIO_ROOT ?? process.env.AIPLAYBOOK_ROOT ?? DEFAULT_ROOT);
 const AssetId = z.string().min(1).max(80).regex(/^[A-Za-z0-9_-]+$/);
 const FrameId = z.string().min(1).max(160).regex(/^[A-Za-z0-9_-]+$/);
-const MAX_REFERENCE_BYTES = 20 * 1024 * 1024;
+const MAX_REFERENCE_BYTES = 32 * 1024 * 1024;
 async function imageContent(referencePath) {
     const data = await readFile(referencePath);
     if (data.length > MAX_REFERENCE_BYTES)
-        throw new Error(`Reference '${path.basename(referencePath)}' exceeds 20 MiB.`);
+        throw new Error(`Reference '${path.basename(referencePath)}' exceeds 32 MiB.`);
     return { type: "image", data: data.toString("base64"), mimeType: "image/png" };
 }
 function success(value, summary) {
@@ -34,7 +34,7 @@ function failure(error) {
 }
 export function createServer() {
     const server = new McpServer({ name: "aisprite-studio-mcp-server", version: "0.1.0" }, {
-        instructions: "Use aisprite_studio_list_assets first. Existing bundled generated images are failed, unapproved artifacts. Repair the canonical reference with aisprite_studio_get_reference_task when needed. Then either draw a whole animation in one image with aisprite_studio_get_row_task (most consistent; heed its warning about enlargement) or generate the exact frame returned by aisprite_studio_get_generation_task, always using every returned reference. Submit the PNG and run deterministic QA. Deterministic QA is not visual approval and never authorises packing.",
+        instructions: "Use aisprite_studio_list_assets first. Existing bundled generated images are failed, unapproved artifacts. Repair the canonical reference with aisprite_studio_get_reference_task when needed. Then either draw a whole animation in one image with aisprite_studio_get_row_task (most consistent; defaults to 4K canvas and transparent RGBA PNG unless background is 'chroma') or generate the exact frame returned by aisprite_studio_get_generation_task, always using every returned reference. Submit the PNG and run deterministic QA. Deterministic QA is not visual approval and never authorises packing.",
     });
     server.registerTool("aisprite_studio_list_assets", {
         title: "List Sprite Generation Assets",
@@ -85,7 +85,7 @@ export function createServer() {
         description: "Validate and atomically save one replacement tpose.png. Replacing the known failed artifact must be explicit.",
         inputSchema: z.object({
             asset: AssetId,
-            png_base64: z.string().min(16).max(28_000_000),
+            png_base64: z.string().min(16).max(45_000_000),
             replace: z.boolean().default(false),
         }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
@@ -132,7 +132,7 @@ export function createServer() {
         inputSchema: z.object({
             asset: AssetId,
             frame: FrameId.describe("Declared frame stem without .png"),
-            png_base64: z.string().min(16).max(28_000_000).describe("Raw base64 or a data:image/png;base64 URL, maximum decoded size 20 MiB"),
+            png_base64: z.string().min(16).max(45_000_000).describe("Raw base64 or a data:image/png;base64 URL, maximum decoded size 32 MiB"),
             replace: z.boolean().default(false),
         }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
@@ -166,11 +166,11 @@ export function createServer() {
     });
     server.registerTool("aisprite_studio_submit_generated_row", {
         title: "Submit a Generated Row PNG",
-        description: "Save one row picture as raw/<animation>.png, key it, find exactly the declared number of poses, and write them as the animation's frames at one shared scale. Writes all frames or none; the error names what was found. Set replace to overwrite existing frames of the animation.",
+        description: "Save one row picture as raw/<animation>.png, key or sanitise its alpha, find exactly the declared number of poses, and write them as the animation's frames at one shared scale. Writes all frames or none; the error names what was found. Set replace to overwrite existing frames of the animation.",
         inputSchema: z.object({
             asset: AssetId,
             animation: FrameId,
-            png_base64: z.string().min(16).max(28_000_000).describe("Raw base64 or a data:image/png;base64 URL, maximum decoded size 20 MiB"),
+            png_base64: z.string().min(16).max(45_000_000).describe("Raw base64 or a data:image/png;base64 URL, maximum decoded size 32 MiB"),
             replace: z.boolean().default(false),
         }).strict(),
         annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },

@@ -117,6 +117,48 @@ class QaSuiteTests(unittest.TestCase):
             self.assertEqual(failed["status"], "fail")
             self.assertIn("static object body", failed["repair_hint"])
 
+    def test_drawn_checkerboard_fails_with_transparent_hint(self) -> None:
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as tmp:
+            asset = Path(tmp)
+            frames = asset / "frames"
+            frames.mkdir()
+            img = np.zeros((64, 64, 4), dtype=np.uint8)
+            yy, xx = np.indices((64, 64))
+            light = ((xx // 8) + (yy // 8)) % 2 == 0
+            img[light] = (255, 255, 255, 255)
+            img[~light] = (204, 204, 204, 255)
+            img[16:48, 16:48] = (220, 80, 80, 255)
+            Image.fromarray(img).save(frames / "idle_front_00.png")
+
+            report = qa.run_suite(
+                asset,
+                ["idle_front_00"],
+                expected_size=64,
+                skip_vision=True,
+                background="transparent",
+            )
+            failed = report["frames"]["idle_front_00"]
+            self.assertFalse(failed["checks"]["chroma_key"]["pass"])
+            self.assertIn("checkerboard", failed["repair_hint"].lower())
+
+    def test_transparent_mode_opaque_background_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            asset = Path(tmp)
+            (asset / "frames").mkdir()
+            Image.new("RGB", (64, 64), (240, 240, 240)).save(asset / "frames" / "idle_front_00.png")
+
+            report = qa.run_suite(
+                asset,
+                ["idle_front_00"],
+                expected_size=64,
+                skip_vision=True,
+                background="transparent",
+            )
+            failed = report["frames"]["idle_front_00"]
+            self.assertIn("transparent background", failed["repair_hint"].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

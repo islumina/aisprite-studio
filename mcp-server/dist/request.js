@@ -14,6 +14,8 @@ export const RequestSchema = z.object({
     style: z.string().min(1).max(500).default("3d cartoon game style"),
     frame_size: z.number().int().min(16).max(4096).default(512),
     asset_type: z.enum(["character", "object", "effect"]).default("character"),
+    background: z.enum(["transparent", "chroma"]).default("transparent"),
+    row_resolution: z.enum(["1k", "2k", "4k"]).default("4k"),
     animations: z.array(AnimationSchema).min(1).max(100),
 }).passthrough();
 export function animationName(action, direction) {

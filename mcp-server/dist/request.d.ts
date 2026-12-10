@@ -9,6 +9,15 @@ export declare const RequestSchema: z.ZodObject<{
         effect: "effect";
         object: "object";
     }>>;
+    background: z.ZodDefault<z.ZodEnum<{
+        chroma: "chroma";
+        transparent: "transparent";
+    }>>;
+    row_resolution: z.ZodDefault<z.ZodEnum<{
+        "1k": "1k";
+        "2k": "2k";
+        "4k": "4k";
+    }>>;
     animations: z.ZodArray<z.ZodObject<{
         action: z.ZodString;
         direction: z.ZodDefault<z.ZodString>;

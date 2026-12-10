@@ -23,10 +23,20 @@ from . import chroma
 from .output import atomic_output
 from .spec import animation_name, frame_specs
 
-GUIDE_CANVAS = (1536, 1024)
+GUIDE_CANVAS_1K = (1536, 1024)
+GUIDE_CANVAS_2K = (2304, 1536)
+GUIDE_CANVAS_4K = (3840, 2560)
+GUIDE_CANVAS = GUIDE_CANVAS_4K
+GUIDE_CANVASES: dict[str, tuple[int, int]] = {
+    "1k": GUIDE_CANVAS_1K,
+    "2k": GUIDE_CANVAS_2K,
+    "4k": GUIDE_CANVAS_4K,
+}
 GUIDE_BACKGROUND = (0, 255, 0)
 # Within chroma.KEY_DISTANCE of the background: a guide line the model copies is keyed away.
 GUIDE_LINE = (0, 196, 48)
+# Subtle semi-transparent neutral guide line for native RGBA transparent-background guides.
+GUIDE_LINE_RGBA = (128, 128, 128, 140)
 # Share of a slot (and of a frame) kept empty on every side.
 SAFE_MARGIN = 0.08
 MAX_ROW_FRAMES = 24
@@ -60,6 +70,14 @@ class RowLayout:
         return min(self.columns, self.frames - row * self.columns)
 
 
+def canvas_for_resolution(resolution: str | None = None) -> tuple[int, int]:
+    """Return the guide canvas for a declared row_resolution ('1k', '2k', '4k')."""
+    key = (resolution or "4k").lower()
+    if key not in GUIDE_CANVASES:
+        raise RowError(f"unsupported row_resolution '{resolution}'; expected 1k, 2k or 4k")
+    return GUIDE_CANVASES[key]
+
+
 def plan_layout(frames: int, canvas: tuple[int, int] = GUIDE_CANVAS) -> RowLayout:
     """Grid of square slots that fits `frames` poses on the canvas with the largest slot."""
     if frames < 1:
@@ -78,10 +96,16 @@ def upscale_factor(layout: RowLayout, frame_size: int) -> float:
     return frame_size / (layout.slot * (1 - 2 * SAFE_MARGIN))
 
 
-def draw_guide(layout: RowLayout, asset_type: str) -> Image.Image:
+def draw_guide(layout: RowLayout, asset_type: str, background: str = "transparent") -> Image.Image:
     """Slot boxes, safe areas, numbers and (except for effects) a floor line per slot."""
-    image = Image.new("RGB", layout.canvas, GUIDE_BACKGROUND)
+    if background == "chroma":
+        image = Image.new("RGB", layout.canvas, GUIDE_BACKGROUND)
+        line_colour: tuple[int, ...] = GUIDE_LINE
+    else:
+        image = Image.new("RGBA", layout.canvas, (0, 0, 0, 0))
+        line_colour = GUIDE_LINE_RGBA
     draw = ImageDraw.Draw(image)
+    stroke = max(1, round(layout.canvas[0] / 1536))
     font = _font(max(12, layout.slot // 10))
     x0, y0 = layout.origin
     margin = round(layout.slot * SAFE_MARGIN)
@@ -89,11 +113,11 @@ def draw_guide(layout: RowLayout, asset_type: str) -> Image.Image:
         left = x0 + (index % layout.columns) * layout.slot
         top = y0 + (index // layout.columns) * layout.slot
         right, bottom = left + layout.slot - 1, top + layout.slot - 1
-        draw.rectangle((left, top, right, bottom), outline=GUIDE_LINE, width=3)
-        draw.rectangle((left + margin, top + margin, right - margin, bottom - margin), outline=GUIDE_LINE, width=1)
+        draw.rectangle((left, top, right, bottom), outline=line_colour, width=3 * stroke)
+        draw.rectangle((left + margin, top + margin, right - margin, bottom - margin), outline=line_colour, width=stroke)
         if asset_type != "effect":
-            draw.line((left + margin, bottom - margin, right - margin, bottom - margin), fill=GUIDE_LINE, width=3)
-        draw.text((left + 6, top + 4), str(index + 1), fill=GUIDE_LINE, font=font)
+            draw.line((left + margin, bottom - margin, right - margin, bottom - margin), fill=line_colour, width=3 * stroke)
+        draw.text((left + 6 * stroke, top + 4 * stroke), str(index + 1), fill=line_colour, font=font)
     return image
 
 
@@ -117,7 +141,9 @@ def extract_poses(image: Image.Image, layout: RowLayout, frame_size: int, asset_
     if not mask.any():
         raise RowError("the row is empty after keying")
 
-    min_gap = max(2, round(layout.slot * MIN_GAP_SHARE))
+    # Compute gap threshold from the actual image dimensions so 1K/2K/4K outputs all segment cleanly.
+    actual_slot = max(1, min(keyed.width // layout.columns, keyed.height // layout.rows))
+    min_gap = max(2, round(actual_slot * MIN_GAP_SHARE))
     bands = _runs(mask.sum(axis=1), min_gap)
     if len(bands) != layout.rows:
         raise RowError(f"found {len(bands)} row(s) of poses, expected {layout.rows}")
@@ -169,16 +195,20 @@ def extract_poses(image: Image.Image, layout: RowLayout, frame_size: int, asset_
 def write_guide(asset_dir: Path, request: dict, animation: str) -> dict:
     """Write raw/<animation>.guide.png and return the row task's layout facts."""
     count = len(_animation_specs(request, animation))
-    layout = plan_layout(count)
+    resolution = str(request.get("row_resolution", "4k")).lower()
+    background = str(request.get("background", "transparent")).lower()
+    layout = plan_layout(count, canvas=canvas_for_resolution(resolution))
     path = asset_dir / "raw" / f"{animation}.guide.png"
     with atomic_output(asset_dir, path) as output:
-        draw_guide(layout, request.get("asset_type", "character")).save(output, "PNG")
+        draw_guide(layout, request.get("asset_type", "character"), background=background).save(output, "PNG")
     frame_size = int(request.get("frame_size", 512))
     return {
         "guide": str(path),
         "layout": asdict(layout),
         "pose_px": round(layout.slot * (1 - 2 * SAFE_MARGIN)),
         "upscale": round(upscale_factor(layout, frame_size), 2),
+        "background": background,
+        "resolution": resolution,
     }
 
 
@@ -191,10 +221,11 @@ def extract_row(asset_dir: Path, request: dict, animation: str, raw_path: Path, 
     if existing and not replace:
         raise RowError(f"{len(existing)} frame(s) of '{animation}' already exist, first: {existing[0]}; pass replace to overwrite")
 
+    canvas = canvas_for_resolution(request.get("row_resolution"))
     with Image.open(raw_path) as raw:
         raw.load()
         frames, report = extract_poses(
-            raw, plan_layout(len(specs)), int(request.get("frame_size", 512)), request.get("asset_type", "character")
+            raw, plan_layout(len(specs), canvas=canvas), int(request.get("frame_size", 512)), request.get("asset_type", "character")
         )
 
     report["animation"] = animation

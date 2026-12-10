@@ -105,7 +105,7 @@ def _check_alpha(analysis: image_ops.FrameAnalysis) -> dict:
 FRAME_CHECKS = ("exists", "dimensions", "chroma_key", "alpha_coverage", "inter_frame_drift")
 
 
-def _check_hint(name: str, check: dict, asset_type: str) -> str | None:
+def _check_hint(name: str, check: dict, asset_type: str, background: str = "chroma") -> str | None:
     """Repair for one failed frame check."""
     if name == "exists":
         if check.get("detail"):
@@ -114,9 +114,14 @@ def _check_hint(name: str, check: dict, asset_type: str) -> str | None:
     if name == "dimensions":
         return "Regenerate at the exact square frame_size declared in request.yml."
     if name == "chroma_key":
+        if "checkerboard" in str(check.get("detail", "")).lower():
+            return "The background looks like a drawn checkerboard instead of real alpha; regenerate as a true 4-channel RGBA PNG with a transparent background (never draw a checkerboard)."
+        if background == "transparent":
+            return "Regenerate as a 4-channel RGBA PNG with a true transparent background (e.g. background: TRANSPARENT) and no backdrop, shadow, floor or drawn checkerboard."
         return "Regenerate on one flat, solid chroma-key colour with no gradient, shadow, floor or scenery."
     if name == "alpha_coverage":
-        return f"Reframe the {subject_word(asset_type)} so its non-chroma area covers 5-95% of the canvas."
+        area = "opaque subject" if background == "transparent" else "non-chroma area"
+        return f"Reframe the {subject_word(asset_type)} so its {area} covers 5-95% of the canvas."
     if name == "inter_frame_drift":
         if asset_type == "object":
             return "Realign the static object body to the previous frame; change only dynamic parts."
@@ -126,11 +131,11 @@ def _check_hint(name: str, check: dict, asset_type: str) -> str | None:
     return None
 
 
-def _repair_hint(checks: dict[str, Any], asset_type: str) -> str | None:
+def _repair_hint(checks: dict[str, Any], asset_type: str, background: str = "chroma") -> str | None:
     """Return the first actionable repair, ordered by QA cost."""
     for name in FRAME_CHECKS:
         if not checks.get(name, {}).get("pass", True):
-            return _check_hint(name, checks[name], asset_type)
+            return _check_hint(name, checks[name], asset_type, background)
     return None
 
 
@@ -143,6 +148,7 @@ def check_frame(
     expected_size: int = 512,
     skip_vision: bool = False,
     asset_type: str = "character",
+    background: str = "chroma",
 ) -> dict:
     """Run all single-frame QA checks.
 
@@ -156,7 +162,7 @@ def check_frame(
     checks["exists"] = _check_exists(frame_path)
     if not checks["exists"]["pass"]:
         result = _frame_report("fail", checks)
-        result["repair_hint"] = _repair_hint(checks, asset_type)
+        result["repair_hint"] = _repair_hint(checks, asset_type, background)
         # A decodable non-PNG (a renamed JPEG) already fails, but its pixels still
         # tell the sequence checks whether it duplicates or recolours its siblings.
         if checks["exists"].get("detail"):
@@ -188,7 +194,7 @@ def check_frame(
         }
 
     result = _frame_report(_frame_status(checks), checks)
-    hint = _repair_hint(checks, asset_type)
+    hint = _repair_hint(checks, asset_type, background)
     if hint:
         result["repair_hint"] = hint
     result["_centroid"] = centroid
@@ -230,6 +236,7 @@ def _animation_report(
     frame_reports: dict[str, dict],
     findings: list[Finding],
     asset_type: str,
+    background: str = "chroma",
 ) -> dict:
     """Score one animation and collect its issues and hints.
 
@@ -249,7 +256,7 @@ def _animation_report(
         issues.append({"check": check, "frames": failed, "detail": _summarise(details)})
         by_hint: dict[str, list[str]] = {}
         for n in failed:
-            hint = _check_hint(check, frame_reports[n]["checks"][check], asset_type)
+            hint = _check_hint(check, frame_reports[n]["checks"][check], asset_type, background)
             if hint:
                 by_hint.setdefault(hint, []).append(n)
         hints.extend(f"{_frame_list(frames)}: {hint}" for hint, frames in by_hint.items())
@@ -302,6 +309,7 @@ def run_suite(
     expected_size: int = 512,
     skip_vision: bool = False,
     asset_type: str = "character",
+    background: str = "chroma",
 ) -> dict:
     """Run QA on all frames in an asset directory.
 
@@ -333,6 +341,7 @@ def run_suite(
             expected_size=expected_size,
             skip_vision=skip_vision,
             asset_type=asset_type,
+            background=background,
         )
 
         # Inter-frame centroid drift check (between consecutive frames in same animation)
@@ -348,7 +357,7 @@ def run_suite(
             report["checks"]["inter_frame_drift"] = drift
             if not drift["pass"]:
                 report["status"] = "fail"
-                report["repair_hint"] = _repair_hint(report["checks"], asset_type)
+                report["repair_hint"] = _repair_hint(report["checks"], asset_type, background)
 
         frame_reports[name] = report
 
@@ -362,8 +371,8 @@ def run_suite(
         entries, findings = sequence_checks(names, analyses, actions[animation], asset_type)
         for name, checks in entries.items():
             frame_reports[name]["checks"].update(checks)
-        _apply_findings(frame_reports, findings, asset_type)
-        animation_reports[animation] = _animation_report(names, frame_reports, findings, asset_type)
+        _apply_findings(frame_reports, findings, asset_type, background)
+        animation_reports[animation] = _animation_report(names, frame_reports, findings, asset_type, background)
 
     for name, report in frame_reports.items():
         log.info("QA %s: %s", name, report["status"])
@@ -380,7 +389,12 @@ def run_suite(
     }
 
 
-def _apply_findings(frame_reports: dict[str, dict], findings: list[Finding], asset_type: str) -> None:
+def _apply_findings(
+    frame_reports: dict[str, dict],
+    findings: list[Finding],
+    asset_type: str,
+    background: str = "chroma",
+) -> None:
     """Fail the frames named by sequence findings and append their repairs to the frame hint."""
     hints: dict[str, list[str]] = {}
     for finding in findings:
@@ -389,7 +403,7 @@ def _apply_findings(frame_reports: dict[str, dict], findings: list[Finding], ass
     for name, frame_hints in hints.items():
         report = frame_reports[name]
         report["status"] = _frame_status(report["checks"])
-        base = _repair_hint(report["checks"], asset_type)
+        base = _repair_hint(report["checks"], asset_type, background)
         report["repair_hint"] = " ".join(dict.fromkeys(([base] if base else []) + frame_hints))
 
 

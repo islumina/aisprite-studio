@@ -74,6 +74,37 @@ class ChromaTests(unittest.TestCase):
         self.assertIsNone(key)
         np.testing.assert_array_equal(np.asarray(keyed), frame)
 
+    def test_sanitises_hidden_rgb_and_near_zero_alpha_on_native_rgba(self) -> None:
+        # Gemini Nano Banana 3 can leave non-zero RGB under alpha == 0.
+        frame = _frame((180, 210, 90), (200, 40, 40))
+        frame[..., 3] = 0
+        frame[0:4, 0:4, 3] = 5  # stray near-zero alpha dust
+        frame[16:48, 16:48, 3] = 255
+        keyed, key = chroma.key_image(Image.fromarray(frame))
+        self.assertIsNone(key)
+        out = np.asarray(keyed)
+        self.assertTrue((out[out[..., 3] == 0, :3] == 0).all())
+        self.assertEqual(int(out[0, 0, 3]), 0)
+        np.testing.assert_array_equal(out[16:48, 16:48], frame[16:48, 16:48])
+
+    def test_does_not_treat_near_opaque_border_as_transparent(self) -> None:
+        frame = _frame((245, 245, 245), (200, 40, 40))
+        frame[..., 3] = 250  # slightly below 255, but clearly opaque
+        self.assertFalse(chroma.has_transparent_background(frame))
+        with self.assertRaisesRegex(chroma.ChromaKeyError, "not a chroma key"):
+            chroma.key_image(Image.fromarray(frame))
+
+    def test_rejects_drawn_checkerboard_background(self) -> None:
+        frame = np.zeros((64, 64, 4), dtype=np.uint8)
+        yy, xx = np.indices((64, 64))
+        light = ((xx // 8) + (yy // 8)) % 2 == 0
+        frame[light] = (255, 255, 255, 255)
+        frame[~light] = (204, 204, 204, 255)
+        frame[16:48, 16:48] = (200, 40, 40, 255)
+        self.assertTrue(chroma.has_checkerboard_background(frame[..., :3]))
+        with self.assertRaisesRegex(chroma.ChromaKeyError, "drawn checkerboard"):
+            chroma.key_image(Image.fromarray(frame))
+
 
 if __name__ == "__main__":
     unittest.main()

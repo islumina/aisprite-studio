@@ -12,10 +12,10 @@ AI Sprite Studio is a workflow-optimised development platform for game sprite ge
 ## Key Features
 
 1. **AI-Assisted Sprite Generation** through an MCP-connected, image-capable agent. The repository holds no model API key; the host generates the images.
-   - **Row tasks**: the agent draws every pose of an animation in one image on a numbered layout guide. Poses drawn side by side keep identity, scale, and palette more consistent. The pipeline finds the poses by content, refuses the row unless it holds exactly the declared number, and fits them at one shared scale.
-   - **Frame tasks**: one frame at a time, with the reference, frame 0, and the previous frame attached. Better for large `frame_size`, where a row would enlarge each pose.
-2. **Chroma Keying**: each frame's background colour is measured from its own border (generators rarely paint the exact hex), removed, and edge pixels and painted-on glows are unmixed from it, so edges keep their own colour. A background that is not one solid, saturated colour is refused instead of guessed.
-3. **Deterministic QA with Scores and Repair Hints**: file format, dimensions, keyability, coverage, and centroid drift per frame; duplicate frames, no motion, scale drift, colour drift, and edge contact per animation. Each animation gets a 0–100 score and actionable hints for the image agent. Visual approval stays a separate gate.
+   - **Row tasks**: the agent draws every pose of an animation in one image on a numbered layout guide (defaults to 4K `3840×2560`; configurable via `row_resolution: 4k | 2k | 1k`). Poses drawn side by side keep identity, scale, and palette more consistent. The pipeline finds the poses by content, refuses the row unless it holds exactly the declared number, and fits them at one shared scale.
+   - **Frame tasks**: one frame at a time, with the reference, frame 0, and the previous frame attached. Better for long animations (25–240 frames) or when a row would enlarge poses.
+2. **Native Transparent PNG & Chroma-Key Fallback**: supports native 4-channel RGBA transparent PNG output (`background: transparent`, default — e.g. Gemini Nano Banana 3 with `background: TRANSPARENT`), automatically snapping near-zero alpha and zeroing hidden RGB channels to prevent fringes and bloated files, while rejecting drawn grey/white checkerboards. For hosts without native alpha (`background: chroma`), each frame's key colour is measured from its border, removed, and edge pixels and painted-on glows are unmixed from it.
+3. **Deterministic QA with Scores and Repair Hints**: file format, dimensions, transparency/keyability (including drawn-checkerboard rejection), coverage, and centroid drift per frame; duplicate frames, no motion, scale drift, colour drift, and edge contact per animation. Each animation gets a 0–100 score and actionable hints for the image agent. Visual approval stays a separate gate.
 4. **Packer**: keyed frames are trimmed, identical frames share one rect, and rects are shelf-packed with a gutter into a WebP sheet. `atlas.json` loads in PixiJS and, through its Aseprite `frameTags`, in Phaser's `load.aseprite`. Re-packing keeps the anchors, durations, and state graph tuned in the editor.
 5. **Interactive PixiJS Web Editor**:
    - **Visual Timeline Scrubber**: per-frame duration editing with instant preview.
@@ -65,11 +65,11 @@ Open `http://localhost:8080/?char=reimu`. Use the timeline scrubber, pivot adjus
 #### Step A: Set up the asset folder
 1. Create `assets/my_hero/`.
 2. Add `assets/my_hero/request.yml` (format below).
-3. Place a canonical reference `assets/my_hero/tpose.png`: a clean, neutral front pose on one solid chroma colour (green, or blue for a mostly green subject). The MCP reference task can create or repair it.
+3. Place a canonical reference `assets/my_hero/tpose.png`: a clean, neutral front pose as a transparent RGBA PNG (default, e.g. Gemini Nano Banana 3) or on one solid chroma colour (`background: chroma`). The MCP reference task can create or repair it.
 
 #### Step B: Generate frames through an image-capable agent
 Connect the local MCP server, then either:
-- **Row**: call `aisprite_studio_get_row_task`, draw the whole animation in one image with the returned reference and layout guide, and submit it with `aisprite_studio_submit_generated_row`; or
+- **Row**: call `aisprite_studio_get_row_task`, draw the whole animation in one image with the returned reference and layout guide (default 4K `3840×2560`), and submit it with `aisprite_studio_submit_generated_row`; or
 - **Frame**: call `aisprite_studio_get_generation_task`, generate that frame with every returned reference, and submit it with `aisprite_studio_submit_generated_frame`.
 
 Each row task supports up to 24 frames. More than 6 frames triggers an upscale warning, as does any layout that needs more than 1.25× enlargement. Use frame tasks for 25–240 frames. At `frame_size` 4096, the 24 retained RGBA frames use 24 × 4096² × 4 bytes = 1.5 GiB, plus working memory for extraction. Hosts without MCP can print every pending frame task with `npm run plan -- assets/my_hero`, or use the editor's **Copy active frame task**, and pass the PNG to an MCP-connected agent for validated submission.
@@ -96,6 +96,8 @@ character: chest           # asset identifier
 style: 3d cartoon game     # art style descriptor
 frame_size: 1024           # px, square
 asset_type: object         # character | object | effect (default: character)
+background: transparent    # transparent (default, e.g. Gemini Nano Banana 3) | chroma
+row_resolution: 4k         # 4k (default 3840x2560) | 2k | 1k
 
 animations:
   - action: open
@@ -114,7 +116,7 @@ Frames are named `{action}_{direction}_{index:02d}.png` (`{action}_{index:02d}.p
 ## AI Assistant Integration (For New Sessions)
 
 > [!IMPORTANT]
-> **Platform Support**: Currently, this project has only been tested and verified on **macOS**.
+> **Platform Support**: Verified on **macOS** and **Linux** (Ubuntu CI). Windows is not yet tested.
 
 When starting a new chat session with Codex, Claude, Gemini, Antigravity, or another coding assistant in this workspace, use the following prompt to enter the same workflow.
 

@@ -13,14 +13,24 @@ from tools.sprite_pipeline import row
 RED = (200, 40, 40)
 
 
-def _row_picture(layout: row.RowLayout, poses: list[tuple[int, int, int]], asset_type: str = "character") -> Image.Image:
+def _row_picture(
+    layout: row.RowLayout,
+    poses: list[tuple[int, int, int]],
+    asset_type: str = "character",
+    background: str = "chroma",
+) -> Image.Image:
     """Draw (width, height, lift) rectangles in each slot of the guide, as a model would."""
-    picture = np.asarray(row.draw_guide(layout, asset_type)).copy()
+    if background == "transparent":
+        picture = np.zeros((layout.canvas[1], layout.canvas[0], 4), dtype=np.uint8)
+        fill: tuple[int, ...] = (*RED, 255)
+    else:
+        picture = np.asarray(row.draw_guide(layout, asset_type, background="chroma")).copy()
+        fill = RED
     x0, y0 = layout.origin
     for index, (width, height, lift) in enumerate(poses):
         left = x0 + (index % layout.columns) * layout.slot + (layout.slot - width) // 2
         floor = y0 + (index // layout.columns + 1) * layout.slot - round(layout.slot * row.SAFE_MARGIN)
-        picture[floor - lift - height:floor - lift, left:left + width] = RED
+        picture[floor - lift - height:floor - lift, left:left + width] = fill
     return Image.fromarray(picture)
 
 
@@ -32,20 +42,32 @@ def _box(frame: Image.Image) -> tuple[int, int, int, int]:
 
 class LayoutTests(unittest.TestCase):
     def test_picks_the_largest_square_slot(self) -> None:
-        layout = row.plan_layout(8)
-        self.assertEqual((layout.columns, layout.rows, layout.slot), (4, 2, 384))
-        self.assertEqual(row.plan_layout(6).slot, 512)
+        # Default 4K canvas (3840x2560)
+        layout_4k = row.plan_layout(8)
+        self.assertEqual((layout_4k.columns, layout_4k.rows, layout_4k.slot), (4, 2, 960))
+        self.assertEqual(row.plan_layout(6).slot, 1280)
+        # 1K canvas (1536x1024)
+        layout_1k = row.plan_layout(8, canvas=row.GUIDE_CANVAS_1K)
+        self.assertEqual((layout_1k.columns, layout_1k.rows, layout_1k.slot), (4, 2, 384))
+        self.assertEqual(row.plan_layout(6, canvas=row.GUIDE_CANVAS_1K).slot, 512)
 
-    def test_guide_lines_key_away_if_the_model_copies_them(self) -> None:
+    def test_guide_lines_key_away_in_chroma_mode(self) -> None:
         from tools.sprite_pipeline import chroma
 
-        keyed, _ = chroma.key_image(row.draw_guide(row.plan_layout(4), "character"))
+        layout = row.plan_layout(4, canvas=row.GUIDE_CANVAS_1K)
+        keyed, _ = chroma.key_image(row.draw_guide(layout, "character", background="chroma"))
         self.assertEqual(int(np.asarray(keyed)[..., 3].max()), 0)
+
+    def test_transparent_guide_is_rgba_with_transparent_background(self) -> None:
+        layout = row.plan_layout(4)
+        guide = row.draw_guide(layout, "character", background="transparent")
+        self.assertEqual((guide.mode, guide.size), ("RGBA", row.GUIDE_CANVAS_4K))
+        self.assertEqual(int(np.asarray(guide)[0, 0, 3]), 0)
 
 
 class ExtractTests(unittest.TestCase):
     def test_cuts_poses_in_reading_order_at_one_scale(self) -> None:
-        layout = row.plan_layout(6)
+        layout = row.plan_layout(6, canvas=row.GUIDE_CANVAS_1K)
         poses = [(100, 300, 0), (120, 300, 0), (140, 300, 0), (100, 300, 0), (100, 240, 0), (100, 300, 0)]
         frames, report = row.extract_poses(_row_picture(layout, poses), layout, 256, "character")
 
@@ -59,14 +81,27 @@ class ExtractTests(unittest.TestCase):
         self.assertEqual(len(bottoms), 1)  # all stand on the same baseline
         self.assertEqual(report["layout"]["frames"], 6)
 
+    def test_cuts_native_transparent_rgba_row_and_sanitises_hidden_rgb(self) -> None:
+        layout = row.plan_layout(4, canvas=row.GUIDE_CANVAS_1K)
+        raw = _row_picture(layout, [(120, 260, 0)] * 4, background="transparent")
+        arr = np.asarray(raw).copy()
+        # Simulate Nano Banana 3 non-zero RGB under alpha == 0.
+        arr[arr[..., 3] == 0, :3] = (250, 200, 150)
+        frames, report = row.extract_poses(Image.fromarray(arr), layout, 128, "character")
+        self.assertEqual(len(frames), 4)
+        self.assertIsNone(report["key"])
+        for frame in frames:
+            out = np.asarray(frame)
+            self.assertTrue((out[out[..., 3] == 0, :3] == 0).all())
+
     def test_keeps_a_jump_above_the_floor(self) -> None:
-        layout = row.plan_layout(3)
+        layout = row.plan_layout(3, canvas=row.GUIDE_CANVAS_1K)
         frames, _ = row.extract_poses(_row_picture(layout, [(80, 200, 0), (80, 200, 120), (80, 200, 0)]), layout, 256, "character")
         ground, apex = _box(frames[0])[3], _box(frames[1])[3]
         self.assertGreater(ground - apex, 30)
 
     def test_centres_effects(self) -> None:
-        layout = row.plan_layout(2)
+        layout = row.plan_layout(2, canvas=row.GUIDE_CANVAS_1K)
         frames, _ = row.extract_poses(_row_picture(layout, [(200, 200, 100), (150, 150, 20)], "effect"), layout, 256, "effect")
         for frame in frames:
             x0, y0, x1, y1 = _box(frame)
@@ -74,13 +109,13 @@ class ExtractTests(unittest.TestCase):
             self.assertAlmostEqual((y0 + y1) / 2, 128, delta=2)
 
     def test_refuses_a_row_with_the_wrong_number_of_poses(self) -> None:
-        layout = row.plan_layout(4)
-        picture = _row_picture(row.plan_layout(4), [(100, 300, 0)] * 3)
+        layout = row.plan_layout(4, canvas=row.GUIDE_CANVAS_1K)
+        picture = _row_picture(layout, [(100, 300, 0)] * 3)
         with self.assertRaisesRegex(row.RowError, "grid row 2: found 1 pose"):
             row.extract_poses(picture, layout, 256, "character")
 
     def test_refuses_touching_poses(self) -> None:
-        layout = row.plan_layout(2)
+        layout = row.plan_layout(2, canvas=row.GUIDE_CANVAS_1K)
         picture = np.asarray(_row_picture(layout, [(500, 300, 0), (500, 300, 0)])).copy()
         x0, y0 = layout.origin
         middle = y0 + layout.slot - round(layout.slot * row.SAFE_MARGIN) - 150
@@ -89,7 +124,7 @@ class ExtractTests(unittest.TestCase):
             row.extract_poses(Image.fromarray(picture), layout, 256, "character")
 
     def test_ignores_specks_between_poses(self) -> None:
-        layout = row.plan_layout(2)
+        layout = row.plan_layout(2, canvas=row.GUIDE_CANVAS_1K)
         picture = np.asarray(_row_picture(layout, [(200, 300, 0), (200, 300, 0)])).copy()
         x0, y0 = layout.origin
         picture[y0 + 50:y0 + 53, x0 + layout.slot - 1:x0 + layout.slot + 2] = RED
@@ -98,13 +133,13 @@ class ExtractTests(unittest.TestCase):
 
 
 class ExtractRowFileTests(unittest.TestCase):
-    REQUEST = {"frame_size": 128, "asset_type": "character", "animations": [{"action": "idle", "direction": "front", "frames": 4}]}
+    REQUEST = {"frame_size": 128, "asset_type": "character", "row_resolution": "1k", "animations": [{"action": "idle", "direction": "front", "frames": 4}]}
 
     def test_writes_all_frames_or_none(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             asset = Path(tmp)
             (asset / "raw").mkdir()
-            layout = row.plan_layout(4)
+            layout = row.plan_layout(4, canvas=row.GUIDE_CANVAS_1K)
             _row_picture(layout, [(100, 300, 0)] * 3).save(asset / "raw" / "idle_front.png")
             with self.assertRaises(row.RowError):
                 row.extract_row(asset, self.REQUEST, "idle_front", asset / "raw" / "idle_front.png")

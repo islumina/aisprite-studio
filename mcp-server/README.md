@@ -2,9 +2,9 @@
 
 Local stdio bridge that lets MCP-capable AI clients inspect sprite workspaces, repair the canonical reference, receive exact row or frame prompts plus PNG references, submit generated images, and run deterministic QA.
 
-The server never calls an image API and stores no API key. Image generation remains a capability of the connected AI host. Submitted files are validated as PNG and limited to 20 MiB:
+The server never calls an image API and stores no API key. Image generation remains a capability of the connected AI host. Submitted files are validated as PNG and limited to 32 MiB:
 - frames go to declared `assets/{asset}/frames/{frame}.png` paths and must match `frame_size`;
-- row pictures go to `assets/{asset}/raw/{animation}.png` (64–4096 px per side) and are cut into the animation's declared frames by the Python pipeline, all or none.
+- row pictures go to `assets/{asset}/raw/{animation}.png` (64–4096 px per side; default 4K `3840×2560` layout guide with transparent RGBA background, or `chroma` fallback) and are cut into the animation's declared frames by the Python pipeline, all or none.
 
 ## Setup
 
