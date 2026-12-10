@@ -35,8 +35,9 @@ GUIDE_CANVASES: dict[str, tuple[int, int]] = {
 GUIDE_BACKGROUND = (0, 255, 0)
 # Within chroma.KEY_DISTANCE of the background: a guide line the model copies is keyed away.
 GUIDE_LINE = (0, 196, 48)
-# Subtle semi-transparent neutral guide line for native RGBA transparent-background guides.
-GUIDE_LINE_RGBA = (128, 128, 128, 140)
+# Subtle semi-transparent neutral guide line for native RGBA transparent-background guides
+# (alpha <= SEGMENT_ALPHA so copied guide lines never bridge pose segmentation).
+GUIDE_LINE_RGBA = (128, 128, 128, 12)
 # Share of a slot (and of a frame) kept empty on every side.
 SAFE_MARGIN = 0.08
 MAX_ROW_FRAMES = 24
@@ -137,6 +138,18 @@ def extract_poses(image: Image.Image, layout: RowLayout, frame_size: int, asset_
     except chroma.ChromaKeyError as exc:
         raise RowError(f"cannot key the row: {exc}") from exc
     rgba = np.asarray(keyed)
+    if key is None:
+        # Strip any copied low-alpha neutral guide lines (such as a floor line under the feet).
+        guide_residue = (
+            (rgba[..., 3] > 0)
+            & (rgba[..., 3] <= SEGMENT_ALPHA)
+            & ((rgba[..., :3].max(axis=-1) - rgba[..., :3].min(axis=-1)) <= 8)
+        )
+        if guide_residue.any():
+            cleaned = rgba.copy()
+            cleaned[guide_residue] = 0
+            rgba = cleaned
+            keyed = Image.fromarray(rgba)
     mask = rgba[..., 3] > SEGMENT_ALPHA
     if not mask.any():
         raise RowError("the row is empty after keying")
@@ -181,7 +194,7 @@ def extract_poses(image: Image.Image, layout: RowLayout, frame_size: int, asset_
             top = round(baseline - (floor - y0) * scale)
         frame = Image.new("RGBA", (frame_size, frame_size), (0, 0, 0, 0))
         frame.alpha_composite(pose, (left, max(0, top)))
-        frames.append(frame)
+        frames.append(Image.fromarray(chroma.sanitize_alpha(np.asarray(frame))))
 
     report = {
         "layout": asdict(layout),

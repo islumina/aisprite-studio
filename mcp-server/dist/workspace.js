@@ -267,6 +267,36 @@ export async function submitReference(root, asset, encoded, replace) {
 }
 const MAX_ROW_FRAMES = 24;
 const ROW_UPSCALE_LIMIT = 1.25;
+const ROW_SAFE_MARGIN = 0.08;
+const ROW_CANVASES = {
+    "1k": [1536, 1024],
+    "2k": [2304, 1536],
+    "4k": [3840, 2560],
+};
+export function planRowLayout(frames, resolution = "4k") {
+    if (!Number.isInteger(frames) || frames < 1)
+        throw new Error("an animation needs at least one frame");
+    const canvas = ROW_CANVASES[resolution];
+    let best = null;
+    for (let columns = 1; columns <= frames; columns++) {
+        const rows = Math.ceil(frames / columns);
+        const slot = Math.min(Math.floor(canvas[0] / columns), Math.floor(canvas[1] / rows));
+        if (!best || slot > best.slot) {
+            best = { frames, columns, rows, slot, canvas: [canvas[0], canvas[1]] };
+        }
+    }
+    return best;
+}
+export function rowUpscaleFactor(layout, frameSize) {
+    return frameSize / (layout.slot * (1 - 2 * ROW_SAFE_MARGIN));
+}
+function rowWarning(framesCount, posePx, upscale, frameSize) {
+    return upscale > ROW_UPSCALE_LIMIT
+        ? `Each pose is drawn at about ${posePx}px and enlarged ${upscale}x to ${frameSize}px. Prefer per-frame tasks for this asset, or a smaller frame_size.`
+        : framesCount > 6
+            ? `Rows with more than 6 frames have smaller pose slots. At this frame_size the scale factor is ${upscale}x; larger outputs may require more than 1.25x enlargement.`
+            : null;
+}
 function animationFrames(request, asset, animation) {
     const frames = frameSpecs(request).filter((frame) => frame.animation === animation);
     if (frames.length === 0)
@@ -275,7 +305,7 @@ function animationFrames(request, asset, animation) {
         throw new Error(`Row tasks support at most ${MAX_ROW_FRAMES} frames. Use frame tasks for longer animations.`);
     return frames;
 }
-export async function getRowTask(root, asset, requestedAnimation) {
+async function resolveRowTarget(root, asset, requestedAnimation) {
     const request = await loadRequest(root, asset);
     const dir = assetDirectory(root, asset);
     let animation = requestedAnimation;
@@ -294,33 +324,50 @@ export async function getRowTask(root, asset, requestedAnimation) {
         throw new Error(`Asset '${asset}' has no missing frames. Specify a declared animation to redo it.`);
     const frames = animationFrames(request, asset, animation);
     await assertDirectoryIfPresent(path.join(dir, "raw"), `Asset '${asset}' raw path`);
+    let canonicalReference = "";
+    for (const candidate of [path.join(dir, "tpose.png"), path.join(dir, "input.png")]) {
+        if (await isFile(candidate)) {
+            canonicalReference = candidate;
+            break;
+        }
+    }
+    if (!canonicalReference)
+        throw new Error(`Asset '${asset}' has no usable tpose.png or input.png.`);
+    return { request, dir, animation, frames, canonicalReference };
+}
+/** Read-only row task preview: plans layout in TypeScript without spawning Python or writing raw/<animation>.guide.png. */
+export async function getRowTaskPreview(root, asset, requestedAnimation) {
+    const { request, dir, animation, frames, canonicalReference } = await resolveRowTarget(root, asset, requestedAnimation);
+    const layout = planRowLayout(frames.length, request.row_resolution);
+    const posePx = Math.round(layout.slot * (1 - 2 * ROW_SAFE_MARGIN));
+    const upscale = Number(rowUpscaleFactor(layout, request.frame_size).toFixed(2));
+    const guidePath = path.join(dir, "raw", `${animation}.guide.png`);
+    return {
+        asset,
+        animation,
+        frames: frames.map((frame) => frame.name),
+        layout,
+        upscale,
+        warning: rowWarning(frames.length, posePx, upscale, request.frame_size),
+        prompt: rowPrompt(asset, request, frames, layout),
+        reference_paths: [canonicalReference, guidePath],
+    };
+}
+export async function getRowTask(root, asset, requestedAnimation) {
+    const { request, animation, frames, canonicalReference } = await resolveRowTarget(root, asset, requestedAnimation);
     const result = await runPipeline(root, ["row-guide", path.join("assets", asset), animation], 30_000);
     if (result.exit_code !== 0)
         throw new Error(result.output.trim() || `row-guide exited ${result.exit_code}`);
     const guide = JSON.parse(result.output);
-    const references = [];
-    for (const candidate of [path.join(dir, "tpose.png"), path.join(dir, "input.png")]) {
-        if (await isFile(candidate)) {
-            references.push(candidate);
-            break;
-        }
-    }
-    if (references.length === 0)
-        throw new Error(`Asset '${asset}' has no usable tpose.png or input.png.`);
-    references.push(path.join(root, guide.guide));
     return {
         asset,
         animation,
         frames: frames.map((frame) => frame.name),
         layout: guide.layout,
         upscale: guide.upscale,
-        warning: guide.upscale > ROW_UPSCALE_LIMIT
-            ? `Each pose is drawn at about ${guide.pose_px}px and enlarged ${guide.upscale}x to ${request.frame_size}px. Prefer per-frame tasks for this asset, or a smaller frame_size.`
-            : frames.length > 6
-                ? `Rows with more than 6 frames have smaller pose slots. At this frame_size the scale factor is ${guide.upscale}x; larger outputs may require more than 1.25x enlargement.`
-                : null,
+        warning: rowWarning(frames.length, guide.pose_px, guide.upscale, request.frame_size),
         prompt: rowPrompt(asset, request, frames, guide.layout),
-        reference_paths: references,
+        reference_paths: [canonicalReference, path.join(root, guide.guide)],
     };
 }
 export async function submitRow(root, asset, animation, encoded, replace) {
@@ -337,7 +384,7 @@ export async function submitRow(root, asset, animation, encoded, replace) {
     const report = JSON.parse(result.output);
     return { raw: saved.path, frames: report.frames, scale: report.scale };
 }
-async function runPipeline(root, args, timeoutMs) {
+export async function runPipeline(root, args, timeoutMs) {
     return await new Promise((resolve, reject) => {
         const child = spawn("python3", ["-m", "tools.sprite_pipeline.cli", ...args], {
             cwd: root,
@@ -347,17 +394,34 @@ async function runPipeline(root, args, timeoutMs) {
         });
         const stdout = [];
         const stderr = [];
-        const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
+        let timedOut = false;
+        let killTimer;
+        const timer = setTimeout(() => {
+            timedOut = true;
+            child.kill("SIGTERM");
+            killTimer = setTimeout(() => child.kill("SIGKILL"), 2_000);
+            killTimer.unref?.();
+        }, timeoutMs);
         child.stdout.on("data", (chunk) => stdout.push(chunk));
         child.stderr.on("data", (chunk) => stderr.push(chunk));
         child.once("error", (error) => {
             clearTimeout(timer);
+            clearTimeout(killTimer);
             reject(error);
         });
         child.once("close", (code) => {
             clearTimeout(timer);
+            clearTimeout(killTimer);
             const out = Buffer.concat(stdout).toString("utf8");
             const err = Buffer.concat(stderr).toString("utf8").slice(-4_000);
+            if (timedOut) {
+                const detail = (err || out).trim();
+                resolve({
+                    exit_code: code && code !== 0 ? code : 124,
+                    output: detail ? `timed out after ${timeoutMs}ms: ${detail}` : `timed out after ${timeoutMs}ms`,
+                });
+                return;
+            }
             resolve({ exit_code: code ?? 1, output: code === 0 ? out : err || out });
         });
     });

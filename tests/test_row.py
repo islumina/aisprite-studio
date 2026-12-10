@@ -63,6 +63,23 @@ class LayoutTests(unittest.TestCase):
         guide = row.draw_guide(layout, "character", background="transparent")
         self.assertEqual((guide.mode, guide.size), ("RGBA", row.GUIDE_CANVAS_4K))
         self.assertEqual(int(np.asarray(guide)[0, 0, 3]), 0)
+        self.assertLess(row.GUIDE_LINE_RGBA[3], row.SEGMENT_ALPHA)
+
+    def test_extracts_poses_drawn_over_transparent_guide_and_cleans_lanczos_ringing(self) -> None:
+        from tools.sprite_pipeline import chroma
+
+        layout = row.plan_layout(4, canvas=row.GUIDE_CANVAS_1K)
+        guide = row.draw_guide(layout, "character", background="transparent")
+        overlay = _row_picture(layout, [(121, 259, 0)] * 4, background="transparent")
+        guide.alpha_composite(overlay)
+        frames, report = row.extract_poses(guide, layout, 128, "character")
+        self.assertEqual(len(frames), 4)
+        self.assertIsNone(report["key"])
+        for frame in frames:
+            alpha = np.asarray(frame)[..., 3]
+            # No Lanczos ringing or leftover guide line pixels in 1..TRANSPARENT_ALPHA or <= SEGMENT_ALPHA.
+            self.assertFalse(((alpha > 0) & (alpha <= chroma.TRANSPARENT_ALPHA)).any())
+            self.assertEqual(int(alpha[0, 0]), 0)
 
 
 class ExtractTests(unittest.TestCase):
@@ -82,6 +99,8 @@ class ExtractTests(unittest.TestCase):
         self.assertEqual(report["layout"]["frames"], 6)
 
     def test_cuts_native_transparent_rgba_row_and_sanitises_hidden_rgb(self) -> None:
+        from tools.sprite_pipeline import chroma
+
         layout = row.plan_layout(4, canvas=row.GUIDE_CANVAS_1K)
         raw = _row_picture(layout, [(120, 260, 0)] * 4, background="transparent")
         arr = np.asarray(raw).copy()
@@ -93,6 +112,7 @@ class ExtractTests(unittest.TestCase):
         for frame in frames:
             out = np.asarray(frame)
             self.assertTrue((out[out[..., 3] == 0, :3] == 0).all())
+            self.assertFalse(((out[..., 3] > 0) & (out[..., 3] <= chroma.TRANSPARENT_ALPHA)).any())
 
     def test_keeps_a_jump_above_the_floor(self) -> None:
         layout = row.plan_layout(3, canvas=row.GUIDE_CANVAS_1K)

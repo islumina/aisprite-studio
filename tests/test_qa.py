@@ -54,9 +54,13 @@ class QaSuiteTests(unittest.TestCase):
             (asset / "frames").mkdir()
             Image.new("RGB", (64, 64), (240, 240, 240)).save(asset / "frames" / "idle_front_00.png")
 
-            report = qa.run_suite(asset, ["idle_front_00"], expected_size=64, skip_vision=True)
+            default_report = qa.run_suite(asset, ["idle_front_00"], expected_size=64, skip_vision=True)
+            self.assertIn("transparent background", default_report["frames"]["idle_front_00"]["repair_hint"].lower())
 
-            failed = report["frames"]["idle_front_00"]
+            chroma_report = qa.run_suite(
+                asset, ["idle_front_00"], expected_size=64, skip_vision=True, background="chroma"
+            )
+            failed = chroma_report["frames"]["idle_front_00"]
             self.assertFalse(failed["checks"]["chroma_key"]["pass"])
             self.assertIn("solid chroma-key colour", failed["repair_hint"])
 

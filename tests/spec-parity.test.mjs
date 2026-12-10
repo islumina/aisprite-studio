@@ -65,12 +65,39 @@ test("CLI and MCP enforce the same identifier alphabet, types and lengths", asyn
     }
   }
   for (const [field, values] of [
+    ["asset_type", ["character", "object", "effect", "prop", "", null, 42, true]],
+    ["frame_size", [16, 512, 4096, 15, 4097, 0, -64, 64.5, true, false, "64", null]],
+    ["style", ["pixel art", "x".repeat(500), "", "x".repeat(501), null, 42]],
     ["background", ["transparent", "chroma", "green", "", null, 42]],
     ["row_resolution", ["1k", "2k", "4k", "8k", "4K", "", null, 4]],
   ]) {
     for (const value of values) {
       cases.push({ animations: [{ action: "idle" }], [field]: value });
     }
+  }
+  for (const animations of [
+    [],
+    Array.from({ length: 100 }, (_, i) => ({ action: `a${i}` })),
+    Array.from({ length: 101 }, (_, i) => ({ action: `a${i}` })),
+    [{ action: "idle", frames: 1 }],
+    [{ action: "idle", frames: 240 }],
+    [{ action: "idle", frames: 0 }],
+    [{ action: "idle", frames: 241 }],
+    [{ action: "idle", frames: 2.5 }],
+    [{ action: "idle", frames: true }],
+    [{ action: "idle", frames: false }],
+    [{ action: "idle", frames: "4" }],
+    [{ action: "idle", frames: null }],
+    [{ action: "idle", fps: 1 }],
+    [{ action: "idle", fps: 60 }],
+    [{ action: "idle", fps: 0 }],
+    [{ action: "idle", fps: 61 }],
+    [{ action: "idle", fps: 8.5 }],
+    [{ action: "idle", fps: true }],
+    [{ action: "idle", fps: null }],
+    [{ action: "idle", extra: 1 }],
+  ]) {
+    cases.push({ animations });
   }
   const script = `import json, sys, tempfile
 from pathlib import Path
@@ -87,4 +114,28 @@ with tempfile.TemporaryDirectory() as tmp:
 print(json.dumps(results))`;
   const result = await run("python3", ["-c", script, JSON.stringify(cases)], { cwd: ROOT });
   assert.deepEqual(JSON.parse(result.stdout), cases.map((request) => RequestSchema.safeParse(request).success));
+});
+
+test("TypeScript planRowLayout and rowUpscaleFactor match Python row.py across 1..24 frames and resolutions", async () => {
+  const { planRowLayout, rowUpscaleFactor } = await import("../mcp-server/dist/workspace.js");
+  const tsLayouts = [];
+  for (const res of ["1k", "2k", "4k"]) {
+    for (let n = 1; n <= 24; n++) {
+      const layout = planRowLayout(n, res);
+      tsLayouts.push([res, n, layout.columns, layout.rows, layout.slot, layout.canvas, Number(rowUpscaleFactor(layout, 1024).toFixed(4))]);
+    }
+  }
+  const pyScript = [
+    "import json",
+    "from tools.sprite_pipeline.row import canvas_for_resolution, plan_layout, upscale_factor",
+    "out = []",
+    "for res in ('1k', '2k', '4k'):",
+    "    canvas = canvas_for_resolution(res)",
+    "    for n in range(1, 25):",
+    "        l = plan_layout(n, canvas=canvas)",
+    "        out.append([res, n, l.columns, l.rows, l.slot, list(l.canvas), round(upscale_factor(l, 1024), 4)])",
+    "print(json.dumps(out))",
+  ].join("\n");
+  const pyLayouts = JSON.parse((await run("python3", ["-c", pyScript], { cwd: ROOT })).stdout);
+  assert.deepEqual(tsLayouts, pyLayouts);
 });

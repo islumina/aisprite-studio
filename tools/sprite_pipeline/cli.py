@@ -81,26 +81,44 @@ def _load_request(asset_dir: Path) -> dict:
         print(f"Error: {req_path} is empty", file=sys.stderr)
         sys.exit(1)
 
-    # Keep the identifier contract aligned with mcp-server/src/request.ts.
+    # Keep the request contract aligned with mcp-server/src/request.ts.
     def identifier(value: object, field: str) -> None:
         if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", value):
             raise SystemExit(f"Invalid {field} in {req_path}: expected 1-80 ASCII letters, digits, _ or -")
 
-    if not isinstance(data, dict) or not isinstance(data.get("animations"), list):
-        raise SystemExit(f"Invalid animations in {req_path}")
+    def is_int(value: object) -> bool:
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    if not isinstance(data, dict):
+        raise SystemExit(f"Invalid request in {req_path}: expected a YAML mapping")
     if "character" in data:
         identifier(data["character"], "character")
+    if "style" in data and (not isinstance(data["style"], str) or not 1 <= len(data["style"]) <= 500):
+        raise SystemExit(f"Invalid style in {req_path}: expected a non-empty string up to 500 characters")
+    if "frame_size" in data and (not is_int(data["frame_size"]) or not 16 <= data["frame_size"] <= 4096):
+        raise SystemExit(f"Invalid frame_size in {req_path}: expected an integer 16-4096")
+    if "asset_type" in data and data["asset_type"] not in ("character", "object", "effect"):
+        raise SystemExit(f"Invalid asset_type in {req_path}: expected 'character', 'object' or 'effect'")
     if "background" in data and data["background"] not in ("transparent", "chroma"):
         raise SystemExit(f"Invalid background in {req_path}: expected 'transparent' or 'chroma'")
     if "row_resolution" in data and data["row_resolution"] not in ("1k", "2k", "4k"):
         raise SystemExit(f"Invalid row_resolution in {req_path}: expected '1k', '2k' or '4k'")
-    for animation in data["animations"]:
-        if not isinstance(animation, dict):
+    animations = data.get("animations")
+    if not isinstance(animations, list) or not 1 <= len(animations) <= 100:
+        raise SystemExit(f"Invalid animations in {req_path}: expected 1-100 animation entries")
+    allowed_animation_keys = {"action", "direction", "frames", "fps"}
+    for animation in animations:
+        if not isinstance(animation, dict) or not set(animation).issubset(allowed_animation_keys):
             raise SystemExit(f"Invalid animation in {req_path}")
         identifier(animation.get("action"), "action")
-        direction = animation.get("direction", "")
-        if direction != "":
-            identifier(direction, "direction")
+        if "direction" in animation:
+            direction = animation["direction"]
+            if not isinstance(direction, str) or (direction != "" and not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", direction)):
+                raise SystemExit(f"Invalid direction in {req_path}: expected 0-80 ASCII letters, digits, _ or -")
+        if "frames" in animation and (not is_int(animation["frames"]) or not 1 <= animation["frames"] <= 240):
+            raise SystemExit(f"Invalid frames in {req_path}: expected an integer 1-240")
+        if "fps" in animation and (not is_int(animation["fps"]) or not 1 <= animation["fps"] <= 60):
+            raise SystemExit(f"Invalid fps in {req_path}: expected an integer 1-60")
     return data
 
 

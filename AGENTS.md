@@ -83,7 +83,7 @@ When QA fails a frame, re-generate using multi-turn image editing:
 - `assets/{name}/qa-report.json` — structured validation report
 
 **Deterministic checks** (`python3 -m tools.sprite_pipeline.cli qa`, or `aisprite_studio_run_deterministic_qa`, which also returns a scored summary):
-1. **Per frame**: the file exists and is PNG data (a renamed JPEG fails with its real format), dimensions match `frame_size`, the background is one keyable chroma colour, the keyed subject covers 5–95% of the frame, and its centroid does not jump from the previous frame.
+1. **Per frame**: the file exists and is PNG data (a renamed JPEG fails with its real format), dimensions match `frame_size`, the background is already transparent RGBA (or one keyable chroma colour in `chroma` mode, never a drawn checkerboard), the keyed subject covers 5–95% of the frame, and its centroid does not jump from the previous frame.
 2. **Per animation**: duplicate frames (including a last frame that copies frame 0) and no motion, scale drift and colour drift against the surrounding frames, and a subject touching the canvas edge.
 3. **Score and hints**: each animation gets a 0–100 score, `issues`, and `hints`; the report's `score` is the lowest animation score. Every failing frame gets a `repair_hint` the Generation Agent can act on.
 

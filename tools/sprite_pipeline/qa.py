@@ -105,7 +105,7 @@ def _check_alpha(analysis: image_ops.FrameAnalysis) -> dict:
 FRAME_CHECKS = ("exists", "dimensions", "chroma_key", "alpha_coverage", "inter_frame_drift")
 
 
-def _check_hint(name: str, check: dict, asset_type: str, background: str = "chroma") -> str | None:
+def _check_hint(name: str, check: dict, asset_type: str, background: str = "transparent") -> str | None:
     """Repair for one failed frame check."""
     if name == "exists":
         if check.get("detail"):
@@ -131,7 +131,7 @@ def _check_hint(name: str, check: dict, asset_type: str, background: str = "chro
     return None
 
 
-def _repair_hint(checks: dict[str, Any], asset_type: str, background: str = "chroma") -> str | None:
+def _repair_hint(checks: dict[str, Any], asset_type: str, background: str = "transparent") -> str | None:
     """Return the first actionable repair, ordered by QA cost."""
     for name in FRAME_CHECKS:
         if not checks.get(name, {}).get("pass", True):
@@ -148,7 +148,7 @@ def check_frame(
     expected_size: int = 512,
     skip_vision: bool = False,
     asset_type: str = "character",
-    background: str = "chroma",
+    background: str = "transparent",
 ) -> dict:
     """Run all single-frame QA checks.
 
@@ -236,7 +236,7 @@ def _animation_report(
     frame_reports: dict[str, dict],
     findings: list[Finding],
     asset_type: str,
-    background: str = "chroma",
+    background: str = "transparent",
 ) -> dict:
     """Score one animation and collect its issues and hints.
 
@@ -309,7 +309,7 @@ def run_suite(
     expected_size: int = 512,
     skip_vision: bool = False,
     asset_type: str = "character",
-    background: str = "chroma",
+    background: str = "transparent",
 ) -> dict:
     """Run QA on all frames in an asset directory.
 
@@ -393,7 +393,7 @@ def _apply_findings(
     frame_reports: dict[str, dict],
     findings: list[Finding],
     asset_type: str,
-    background: str = "chroma",
+    background: str = "transparent",
 ) -> None:
     """Fail the frames named by sequence findings and append their repairs to the frame hint."""
     hints: dict[str, list[str]] = {}

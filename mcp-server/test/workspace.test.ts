@@ -12,10 +12,12 @@ import {
   getPendingTasks,
   getReferenceTask,
   getRowTask,
+  getRowTaskPreview,
   listAssets,
   parsePng,
   readQaReport,
   runDeterministicQa,
+  runPipeline,
   submitFrame,
   submitReference,
   submitRow,
@@ -334,3 +336,26 @@ for (const entry of ["get", "submit"] as const) {
     }
   });
 }
+
+test("getRowTaskPreview matches getRowTask without spawning Python or writing raw/", async () => {
+  const plainRoot = await fixture(); // no Python tools symlink!
+  const preview = await getRowTaskPreview(plainRoot, "hero", "idle_front");
+  await assert.rejects(access(path.join(plainRoot, "assets", "hero", "raw")), { code: "ENOENT" });
+
+  const pythonRoot = await rowFixture();
+  const previewWithTools = await getRowTaskPreview(pythonRoot, "hero", "idle_front");
+  await assert.rejects(access(path.join(pythonRoot, "assets", "hero", "raw")), { code: "ENOENT" });
+  const materialized = await getRowTask(pythonRoot, "hero", "idle_front");
+  await access(materialized.reference_paths[1]!);
+  assert.deepEqual(previewWithTools, materialized);
+  assert.equal(preview.prompt, materialized.prompt);
+});
+
+test("runPipeline reports an explicit timeout message instead of exited 1", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "aisprite-studio-timeout-"));
+  await mkdir(path.join(root, "tools", "sprite_pipeline"), { recursive: true });
+  await writeFile(path.join(root, "tools", "sprite_pipeline", "cli.py"), "import time\ntime.sleep(10)\n");
+  const result = await runPipeline(root, ["qa", "assets/hero"], 80);
+  assert.notEqual(result.exit_code, 0);
+  assert.match(result.output, /timed out after 80ms/);
+});

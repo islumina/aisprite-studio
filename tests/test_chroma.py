@@ -78,7 +78,7 @@ class ChromaTests(unittest.TestCase):
         # Gemini Nano Banana 3 can leave non-zero RGB under alpha == 0.
         frame = _frame((180, 210, 90), (200, 40, 40))
         frame[..., 3] = 0
-        frame[0:4, 0:4, 3] = 5  # stray near-zero alpha dust
+        frame[0:4, 0:4, 3] = chroma.TRANSPARENT_ALPHA  # alpha == 8 must also snap to 0
         frame[16:48, 16:48, 3] = 255
         keyed, key = chroma.key_image(Image.fromarray(frame))
         self.assertIsNone(key)
@@ -86,6 +86,17 @@ class ChromaTests(unittest.TestCase):
         self.assertTrue((out[out[..., 3] == 0, :3] == 0).all())
         self.assertEqual(int(out[0, 0, 3]), 0)
         np.testing.assert_array_equal(out[16:48, 16:48], frame[16:48, 16:48])
+
+    def test_protects_partial_border_native_rgba_effect_from_self_keying(self) -> None:
+        # Large saturated flame/effect touching ~80% of the border while >= 10% has real alpha == 0.
+        frame = np.zeros((64, 64, 4), dtype=np.uint8)
+        frame[4:, :] = (255, 110, 0, 255)  # top edge + corners stay transparent (~25% of border)
+        self.assertTrue(chroma.has_transparent_background(frame))
+        keyed, key = chroma.key_image(Image.fromarray(frame))
+        self.assertIsNone(key)
+        out = np.asarray(keyed)
+        self.assertTrue((out[4:, :, 3] == 255).all())
+        self.assertTrue((out[:4, :, 3] == 0).all())
 
     def test_does_not_treat_near_opaque_border_as_transparent(self) -> None:
         frame = _frame((245, 245, 245), (200, 40, 40))
@@ -104,6 +115,50 @@ class ChromaTests(unittest.TestCase):
         self.assertTrue(chroma.has_checkerboard_background(frame[..., :3]))
         with self.assertRaisesRegex(chroma.ChromaKeyError, "drawn checkerboard"):
             chroma.key_image(Image.fromarray(frame))
+
+    def test_rejects_blurred_and_dark_mode_checkerboards_without_gradient_false_positives(self) -> None:
+        # Blurred/anti-aliased checkerboard transition: 255 -> 238 -> 221 -> 204.
+        ramp = np.array([255, 255, 255, 238, 221, 204, 204, 204, 221, 238], dtype=np.uint8)
+        yy, xx = np.indices((80, 80))
+        row_v = ramp[xx % len(ramp)].astype(np.int32)
+        flip = ((yy // 8) % 2) == 1
+        luma = np.where(flip, 204 + (255 - row_v), row_v).astype(np.uint8)
+        blurred = np.stack([luma, luma, luma], axis=-1)
+        blurred[20:60, 20:60] = (200, 40, 40)
+        self.assertTrue(chroma.has_checkerboard_background(blurred))
+
+        # Dark-mode grey checkerboard (#333333 / #666666).
+        dark = np.zeros((64, 64, 3), dtype=np.uint8)
+        yy64, xx64 = np.indices((64, 64))
+        tiles = ((xx64 // 8) + (yy64 // 8)) % 2 == 0
+        dark[tiles] = (0x66, 0x66, 0x66)
+        dark[~tiles] = (0x33, 0x33, 0x33)
+        dark[16:48, 16:48] = (220, 180, 60)
+        self.assertTrue(chroma.has_checkerboard_background(dark))
+
+        # Smooth linear gradient and radial vignette must NOT false-positive as checkerboards.
+        grad = np.tile(np.linspace(60, 220, 64, dtype=np.uint8)[None, :, None], (64, 1, 3))
+        self.assertFalse(chroma.has_checkerboard_background(grad))
+        dist = np.hypot(xx64 - 31.5, yy64 - 31.5) / 45.0
+        vignette_luma = np.clip(220 - dist * 120, 60, 220).astype(np.uint8)
+        vignette = np.stack([vignette_luma] * 3, axis=-1)
+        self.assertFalse(chroma.has_checkerboard_background(vignette))
+
+    def test_nearest_colour_frontier_matches_full_grid_propagation(self) -> None:
+        rng = np.random.default_rng(42)
+        rgb = rng.integers(0, 256, (96, 128, 3), dtype=np.uint8)
+        source = np.zeros((96, 128), dtype=bool)
+        source[40:56, 30:46] = True
+        source[20:28, 90:100] = True
+        target = np.zeros((96, 128), dtype=bool)
+        target[28:68, 18:58] = ~source[28:68, 18:58]
+        target[15:33, 85:105] = ~source[15:33, 85:105]
+
+        colour, found = chroma._nearest_colour(rgb, source, target)
+        self.assertTrue(found[target].all())
+        self.assertFalse(found[~target].any())
+        # Verify an interior neighbour pixel receives the exact source colour.
+        np.testing.assert_allclose(colour[45, 29], rgb[45, 30].astype(np.float32))
 
 
 if __name__ == "__main__":

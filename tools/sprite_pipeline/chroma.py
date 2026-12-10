@@ -31,6 +31,8 @@ GLOW_MIN_MIX = 0.15
 GLOW_MAX_PX = 96
 # Share of border pixels that must sit near the measured key colour.
 MIN_BORDER_SHARE = 0.5
+# Share of border pixels with alpha <= TRANSPARENT_ALPHA that marks an image as already carrying alpha.
+MIN_TRANSPARENT_BORDER_SHARE = 0.10
 # Minimum channel spread for a colour to count as a chroma key (not white/grey/black).
 MIN_KEY_SATURATION = 64.0
 # Keyed alpha below this is snapped to fully transparent.
@@ -60,8 +62,8 @@ def border_pixels(array: np.ndarray) -> np.ndarray:
 
 
 def has_transparent_background(rgba: np.ndarray) -> bool:
-    """True when most of the border is already transparent (a pre-keyed or native RGBA frame)."""
-    return float((border_pixels(rgba)[:, 3] <= TRANSPARENT_ALPHA).mean()) >= MIN_BORDER_SHARE
+    """True when the border already carries real alpha transparency (pre-keyed or native RGBA)."""
+    return float((border_pixels(rgba)[:, 3] <= TRANSPARENT_ALPHA).mean()) >= MIN_TRANSPARENT_BORDER_SHARE
 
 
 def sanitize_alpha(rgba: np.ndarray) -> np.ndarray:
@@ -72,34 +74,50 @@ def sanitize_alpha(rgba: np.ndarray) -> np.ndarray:
     deduplication, and causes coloured fringes under linear texture filtering.
     """
     out = rgba.copy()
-    out[out[..., 3] < TRANSPARENT_ALPHA] = 0
+    out[out[..., 3] <= TRANSPARENT_ALPHA] = 0
     return out
 
 
 def has_checkerboard_background(rgb: np.ndarray) -> bool:
-    """True when an opaque border looks like a drawn grey/white transparency checkerboard."""
+    """True when an opaque border looks like a drawn grey/white or dark-grey transparency checkerboard."""
     border = border_pixels(rgb).astype(np.float32)
     if len(border) < 16:
         return False
-    # Checkerboards are light, achromatic (low saturation) and bimodal.
+    # Checkerboard tiles are achromatic (low saturation), whether light or dark-mode.
     spread = border.max(axis=1) - border.min(axis=1)
-    if float((spread < 24.0).mean()) < 0.85:
+    achromatic = spread < 24.0
+    if float(achromatic.mean()) < 0.75:
         return False
-    luma = border.mean(axis=1)
-    if float(np.percentile(luma, 10)) < 110.0:
+    luma = border[achromatic].mean(axis=1)
+    low = float(np.percentile(luma, 15))
+    high = float(np.percentile(luma, 85))
+    contrast = high - low
+    if contrast < 18.0:
         return False
-    low = float(np.percentile(luma, 25))
-    high = float(np.percentile(luma, 75))
-    if high - low < 20.0:
+    mid = 0.5 * (low + high)
+    band = max(6.0, 0.2 * contrast)
+    if float((np.abs(luma - mid) >= band).mean()) < 0.50:
         return False
-    near_mode = (np.abs(luma - low) <= 16.0) | (np.abs(luma - high) <= 16.0)
-    if float(near_mode.mean()) < 0.80:
-        return False
-    # Count alternating transitions along the top and bottom edges.
-    top_luma = rgb[0].astype(np.float32).mean(axis=1)
-    bot_luma = rgb[-1].astype(np.float32).mean(axis=1)
-    transitions = int((np.abs(np.diff(top_luma)) >= 20.0).sum() + (np.abs(np.diff(bot_luma)) >= 20.0).sum())
-    return transitions >= 4
+
+    # Count deadband state flips across all 4 border edges so blurred/anti-aliased
+    # tile ramps (e.g. 255 -> 238 -> 221 -> 204) still register clean alternations.
+    total_flips = 0
+    max_edge_flips = 0
+    alternating_edges = 0
+    for edge in (rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]):
+        edge_f = edge.astype(np.float32)
+        edge_achromatic = (edge_f.max(axis=1) - edge_f.min(axis=1)) < 24.0
+        edge_luma = edge_f.mean(axis=1)
+        states = np.zeros(len(edge_f), dtype=np.int8)
+        states[edge_achromatic & (edge_luma >= mid + band)] = 1
+        states[edge_achromatic & (edge_luma <= mid - band)] = -1
+        nonzero = states[states != 0]
+        flips = int((nonzero[1:] != nonzero[:-1]).sum()) if len(nonzero) >= 2 else 0
+        total_flips += flips
+        max_edge_flips = max(max_edge_flips, flips)
+        if flips >= 2:
+            alternating_edges += 1
+    return total_flips >= 8 and max_edge_flips >= 3 and alternating_edges >= 2
 
 
 def key_family(key: np.ndarray) -> str:
@@ -166,12 +184,13 @@ def remove_key(rgba: np.ndarray, analysis: KeyAnalysis) -> np.ndarray:
         rgb[band] = np.clip((observed - k[:, None] * analysis.key) / np.maximum(1 - k, 1e-3)[:, None], 0, 255)
         alpha[band] *= 1 - k
     alpha[analysis.background] = 0
-    alpha[alpha < MIN_ALPHA] = 0
+    alpha[alpha <= MIN_ALPHA] = 0
     rgb[alpha == 0] = 0
 
     out = np.empty(rgba.shape, dtype=np.uint8)
     out[..., :3] = np.rint(rgb)
     out[..., 3] = np.rint(alpha * 255)
+    out[out[..., 3] <= TRANSPARENT_ALPHA] = 0
     return out
 
 
@@ -195,51 +214,76 @@ def _nearest_colour(rgb: np.ndarray, source: np.ndarray, target: np.ndarray) -> 
     """Spread `source` colours into `target` pixels, one 4-connected step at a time.
 
     Returns the propagated colours and the mask of pixels that received one.
-    Work is limited to the bounding box of `target` plus one pixel.
+    Scratch buffers are preallocated once on the target bounding box and each step
+    shrinks to the active propagation frontier so 4K images run without per-step
+    full-frame allocations.
     """
     ys, xs = np.nonzero(target)
-    y0, y1 = max(ys.min() - 1, 0), min(ys.max() + 2, rgb.shape[0])
-    x0, x1 = max(xs.min() - 1, 0), min(xs.max() + 2, rgb.shape[1])
+    if len(xs) == 0:
+        return np.zeros_like(rgb, dtype=np.float32), np.zeros(target.shape, dtype=bool)
+    y0, y1 = max(int(ys.min()) - 1, 0), min(int(ys.max()) + 2, rgb.shape[0])
+    x0, x1 = max(int(xs.min()) - 1, 0), min(int(xs.max()) + 2, rgb.shape[1])
     want = target[y0:y1, x0:x1]
     have = source[y0:y1, x0:x1].copy()
-    colour = np.where(have[..., None], rgb[y0:y1, x0:x1], 0.0).astype(np.float32)
+    h, w = want.shape
 
+    # `colour` is 0 wherever `~have`, so it is already weighted by `have`.
+    colour = np.zeros((h, w, 3), dtype=np.float32)
+    np.copyto(colour, rgb[y0:y1, x0:x1], where=have[..., None])
+    have_f = have.astype(np.float32)
+
+    total_buf = np.empty((h, w, 3), dtype=np.float32)
+    count_buf = np.empty((h, w), dtype=np.float32)
+    need_buf = np.empty((h, w), dtype=bool)
+    newly_buf = np.empty((h, w), dtype=bool)
+
+    ry0, ry1, rx0, rx1 = 0, h, 0, w
     for _ in range(GLOW_MAX_PX + EDGE_BAND_PX):
-        need = want & ~have
-        if not need.any():
+        w_want = want[ry0:ry1, rx0:rx1]
+        w_have = have[ry0:ry1, rx0:rx1]
+        w_need = need_buf[ry0:ry1, rx0:rx1]
+        np.logical_and(w_want, ~w_have, out=w_need)
+        if not w_need.any():
             break
-        total = np.zeros_like(colour)
-        count = np.zeros(have.shape, dtype=np.float32)
-        weighted = colour * have[..., None]
-        for axis, step in ((0, 1), (0, -1), (1, 1), (1, -1)):
-            total += _shift(weighted, step, axis)
-            count += _shift(have.astype(np.float32), step, axis)
-        newly = need & (count > 0)
-        if not newly.any():
+
+        w_colour = colour[ry0:ry1, rx0:rx1]
+        w_have_f = have_f[ry0:ry1, rx0:rx1]
+        w_total = total_buf[ry0:ry1, rx0:rx1]
+        w_count = count_buf[ry0:ry1, rx0:rx1]
+        w_total.fill(0.0)
+        w_count.fill(0.0)
+
+        if ry1 - ry0 > 1:
+            w_total[1:] += w_colour[:-1]
+            w_total[:-1] += w_colour[1:]
+            w_count[1:] += w_have_f[:-1]
+            w_count[:-1] += w_have_f[1:]
+        if rx1 - rx0 > 1:
+            w_total[:, 1:] += w_colour[:, :-1]
+            w_total[:, :-1] += w_colour[:, 1:]
+            w_count[:, 1:] += w_have_f[:, :-1]
+            w_count[:, :-1] += w_have_f[:, 1:]
+
+        w_newly = newly_buf[ry0:ry1, rx0:rx1]
+        np.logical_and(w_need, w_count > 0, out=w_newly)
+        if not w_newly.any():
             break
-        colour[newly] = total[newly] / count[newly][:, None]
-        have |= newly
+
+        w_colour[w_newly] = w_total[w_newly] / w_count[w_newly][:, None]
+        w_have |= w_newly
+        w_have_f[w_newly] = 1.0
+
+        # Pixels reached on the next step must be 4-neighbours of `w_newly`; pad by
+        # 2 px so every candidate and all 4 of its neighbours stay inside the slice.
+        nys, nxs = np.nonzero(w_newly)
+        ry0, ry1 = max(ry0 + int(nys.min()) - 2, 0), min(ry0 + int(nys.max()) + 3, h)
+        rx0, rx1 = max(rx0 + int(nxs.min()) - 2, 0), min(rx0 + int(nxs.max()) + 3, w)
 
     full_colour = np.zeros_like(rgb, dtype=np.float32)
     full_found = np.zeros(target.shape, dtype=bool)
     full_colour[y0:y1, x0:x1] = colour
     full_found[y0:y1, x0:x1] = have & want
     return full_colour, full_found
-
-
-def _shift(array: np.ndarray, step: int, axis: int) -> np.ndarray:
-    """Shift by one pixel along an axis, filling the vacated edge with zeros."""
-    out = np.zeros_like(array)
-    if axis == 0:
-        if step > 0:
-            out[1:] = array[:-1]
-        else:
-            out[:-1] = array[1:]
-    elif step > 0:
-        out[:, 1:] = array[:, :-1]
-    else:
-        out[:, :-1] = array[:, 1:]
-    return out
 
 
 def key_image(image: Image.Image) -> tuple[Image.Image, np.ndarray | None]:
@@ -258,8 +302,9 @@ def key_image(image: Image.Image) -> tuple[Image.Image, np.ndarray | None]:
 def _grow(mask: np.ndarray, steps: int, within: np.ndarray | None = None) -> np.ndarray:
     """4-connected dilation by `steps` pixels, optionally confined to `within`."""
     grown = mask.copy()
+    step = np.empty_like(grown)
     for _ in range(steps):
-        step = grown.copy()
+        np.copyto(step, grown)
         step[1:] |= grown[:-1]
         step[:-1] |= grown[1:]
         step[:, 1:] |= grown[:, :-1]
@@ -268,7 +313,7 @@ def _grow(mask: np.ndarray, steps: int, within: np.ndarray | None = None) -> np.
             step &= within
         if np.array_equal(step, grown):
             break
-        grown = step
+        grown, step = step, grown
     return grown
 
 
