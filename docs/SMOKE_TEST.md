@@ -7,7 +7,7 @@
 ```bash
 cd /absolute/path/to/aisprite-studio
 npm ci
-npm test              # server、webeditor、MCP、Python、parity 全部測試
+npm test              # server、webeditor、MCP、pipeline、parity 全部純 JS 測試
 npm run vendor:check  # vendored 檔案與 node_modules 逐 byte 一致
 npm run serve &
 # → 等待 "Dev server on http://127.0.0.1:8080 (no-cache)"
@@ -68,8 +68,8 @@ npm run serve &
 ### 10. API 驗證
 ```bash
 # 應回 200 + JSON
-curl -s http://localhost:8080/api/assets | python3 -m json.tool | head -5
-curl -s "http://localhost:8080/api/frame-task?char=reimu&frame=idle_front_01" | python3 -m json.tool | head -5
+curl -s http://localhost:8080/api/assets | jq . | head -5
+curl -s "http://localhost:8080/api/frame-task?char=reimu&frame=idle_front_01" | jq . | head -5
 
 # 路徑穿越應被擋 → 404
 curl -s -o /dev/null -w "%{http_code}\n" --path-as-is http://localhost:8080/assets/../server.mjs

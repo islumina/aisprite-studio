@@ -3,8 +3,6 @@ import { access, mkdir, mkdtemp, readFile, readdir, rename, symlink, writeFile }
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 
 import {
   getAnimationOutline,
@@ -159,39 +157,49 @@ test("frame prompts carry the pose and facing for known actions", async () => {
   assert.match(task.prompt, /Pose: slight inhale/);
 });
 
-const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const PNG_MODULE_URL = new URL("../../webeditor/src/pipeline/png.js", import.meta.url);
+const ROW_MODULE_URL = new URL("../../webeditor/src/pipeline/row.js", import.meta.url);
 
-// Row tasks run the Python pipeline from the workspace root, so the fixture links it in.
+// Row tasks now run in-process in pure JS, so any external workspace root works without linking tools/.
 async function rowFixture(): Promise<string> {
-  const root = await fixture();
-  await symlink(path.join(REPO, "tools"), path.join(root, "tools"));
-  return root;
+  return await fixture();
 }
 
-function drawRow(root: string, poses: number, slots = 2, resolution = "1k", background = "transparent"): string {
-  const script = [
-    "import base64, io, sys",
-    "import numpy as np",
-    "from PIL import Image, ImageDraw",
-    "from tools.sprite_pipeline import row",
-    "canvas = row.canvas_for_resolution(sys.argv[3])",
-    "layout = row.plan_layout(int(sys.argv[1]), canvas=canvas)",
-    "bg = sys.argv[4]",
-    "if bg == 'chroma':",
-    "    image = row.draw_guide(layout, 'character', background='chroma')",
-    "    fill = (200, 40, 40)",
-    "else:",
-    "    image = Image.new('RGBA', layout.canvas, (0, 0, 0, 0))",
-    "    fill = (200, 40, 40, 255)",
-    "draw = ImageDraw.Draw(image)",
-    "x0, y0 = layout.origin",
-    "for i in range(int(sys.argv[2])):",
-    "    left = x0 + (i % layout.columns) * layout.slot + layout.slot // 3",
-    "    top = y0 + (i // layout.columns) * layout.slot + layout.slot // 4",
-    "    draw.rectangle((left, top, left + layout.slot // 3, top + layout.slot // 2), fill=fill)",
-    "buffer = io.BytesIO(); image.save(buffer, 'PNG'); print(base64.b64encode(buffer.getvalue()).decode())",
-  ].join("\n");
-  return execFileSync("python3", ["-c", script, String(slots), String(poses), resolution, background], { cwd: root, encoding: "utf8" }).trim();
+async function drawRow(poses: number, slots = 2, resolution = "1k", background = "transparent"): Promise<string> {
+  const { encodePng } = await import(PNG_MODULE_URL.href) as {
+    encodePng: (w: number, h: number, data: Uint8Array) => Promise<Uint8Array>;
+  };
+  const rowMod = await import(ROW_MODULE_URL.href) as {
+    canvasForResolution: (res: string) => [number, number];
+    planLayout: (frames: number, canvas: [number, number]) => {
+      frames: number; columns: number; rows: number; slot: number; canvas: [number, number];
+    };
+    layoutOrigin: (l: { columns: number; rows: number; slot: number; canvas: [number, number] }) => [number, number];
+    drawGuide: (l: unknown, assetType: string, bg: string) => { width: number; height: number; data: Uint8Array };
+  };
+  const canvas = rowMod.canvasForResolution(resolution);
+  const layout = rowMod.planLayout(slots, canvas);
+  const image = background === "chroma"
+    ? rowMod.drawGuide(layout, "character", "chroma")
+    : { width: canvas[0], height: canvas[1], data: new Uint8Array(canvas[0] * canvas[1] * 4) };
+  const [x0, y0] = rowMod.layoutOrigin(layout);
+  for (let i = 0; i < poses; i++) {
+    const left = x0 + (i % layout.columns) * layout.slot + Math.floor(layout.slot / 3);
+    const top = y0 + Math.floor(i / layout.columns) * layout.slot + Math.floor(layout.slot / 4);
+    const right = left + Math.floor(layout.slot / 3);
+    const bottom = top + Math.floor(layout.slot / 2);
+    for (let y = top; y < bottom; y++) {
+      for (let x = left; x < right; x++) {
+        const o = (y * image.width + x) * 4;
+        image.data[o] = 200;
+        image.data[o + 1] = 40;
+        image.data[o + 2] = 40;
+        image.data[o + 3] = 255;
+      }
+    }
+  }
+  const encoded = await encodePng(image.width, image.height, image.data);
+  return Buffer.from(encoded).toString("base64");
 }
 
 test("returns a row task with 4K transparent defaults and supports chroma fallback", async () => {
@@ -220,18 +228,18 @@ test("returns a row task with 4K transparent defaults and supports chroma fallba
 
 test("writes a submitted row as frames, and names the mismatch when it cannot", async () => {
   const root = await rowFixture();
-  await assert.rejects(submitRow(root, "hero", "idle_front", drawRow(root, 1), false), /found 1 pose\(s\), expected 2/);
+  await assert.rejects(submitRow(root, "hero", "idle_front", await drawRow(1), false), /found 1 pose\(s\), expected 2/);
   await assert.rejects(readdir(path.join(root, "assets", "hero", "frames")).then((files) => {
     if (files.length) throw new Error("frames written");
     throw new Error("empty");
   }), /empty/);
 
-  const result = await submitRow(root, "hero", "idle_front", drawRow(root, 2), false);
+  const result = await submitRow(root, "hero", "idle_front", await drawRow(2), false);
   assert.deepEqual(result.frames, ["idle_front_00.png", "idle_front_01.png"]);
   const frame = parsePng(await readFile(path.join(root, "assets", "hero", "frames", "idle_front_01.png")));
   assert.deepEqual(frame, { width: 64, height: 64 });
-  await assert.rejects(submitRow(root, "hero", "idle_front", drawRow(root, 2), false), /already exist/);
-  await assert.rejects(submitRow(root, "hero", "walk_front", drawRow(root, 2), false), /not declared/);
+  await assert.rejects(submitRow(root, "hero", "idle_front", await drawRow(2), false), /already exist/);
+  await assert.rejects(submitRow(root, "hero", "walk_front", await drawRow(2), false), /not declared/);
 });
 
 test("supports concurrent replace writes without temp filename collision", async () => {
@@ -285,15 +293,22 @@ test("summarises reports written before scores existed, and rejects other JSON",
 
 test("runs deterministic QA and summarises the report it wrote", async () => {
   const root = await rowFixture();
-  const script = [
-    "import sys",
-    "from PIL import Image, ImageDraw",
-    "for name in sys.argv[1:]:",
-    "    image = Image.new('RGB', (64, 64), (0, 255, 0))",
-    "    ImageDraw.Draw(image).rectangle((24, 12, 40, 52), fill=(200, 40, 40))",
-    "    image.save(f'assets/hero/frames/{name}.png')",
-  ].join("\n");
-  execFileSync("python3", ["-c", script, "idle_front_00", "idle_front_01"], { cwd: root });
+  const { encodePng } = await import(PNG_MODULE_URL.href) as {
+    encodePng: (w: number, h: number, data: Uint8Array) => Promise<Uint8Array>;
+  };
+  const data = new Uint8Array(64 * 64 * 4);
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = 0; data[i + 1] = 255; data[i + 2] = 0; data[i + 3] = 255;
+  }
+  for (let y = 12; y <= 52; y++) {
+    for (let x = 24; x <= 40; x++) {
+      const o = (y * 64 + x) * 4;
+      data[o] = 200; data[o + 1] = 40; data[o + 2] = 40; data[o + 3] = 255;
+    }
+  }
+  const pngBytes = await encodePng(64, 64, data);
+  await writeFile(path.join(root, "assets", "hero", "frames", "idle_front_00.png"), pngBytes);
+  await writeFile(path.join(root, "assets", "hero", "frames", "idle_front_01.png"), pngBytes);
 
   const result = await runDeterministicQa(root, "hero");
   assert.equal(result.exit_code, 0, result.output);
@@ -316,7 +331,7 @@ test("warns at 7 frames, warns on upscale at 4K/1024px, and accepts a full 24-fr
     else if (frame_size === 1024) assert.match(task.warning ?? "", /enlarged .*x to 1024px/);
     else assert.match(task.warning ?? "", /more than 6 frames/);
     if (frames === 24) {
-      const result = await submitRow(root, "hero", "idle", drawRow(root, frames, frames), false);
+      const result = await submitRow(root, "hero", "idle", await drawRow(frames, frames), false);
       assert.deepEqual(result.frames, task.frames.map((name) => name + ".png"));
     }
   }
@@ -337,24 +352,24 @@ for (const entry of ["get", "submit"] as const) {
   });
 }
 
-test("getRowTaskPreview matches getRowTask without spawning Python or writing raw/", async () => {
-  const plainRoot = await fixture(); // no Python tools symlink!
+test("getRowTaskPreview matches getRowTask without writing raw/", async () => {
+  const plainRoot = await fixture();
   const preview = await getRowTaskPreview(plainRoot, "hero", "idle_front");
   await assert.rejects(access(path.join(plainRoot, "assets", "hero", "raw")), { code: "ENOENT" });
 
-  const pythonRoot = await rowFixture();
-  const previewWithTools = await getRowTaskPreview(pythonRoot, "hero", "idle_front");
-  await assert.rejects(access(path.join(pythonRoot, "assets", "hero", "raw")), { code: "ENOENT" });
-  const materialized = await getRowTask(pythonRoot, "hero", "idle_front");
+  const materializedRoot = await rowFixture();
+  const previewBeforeWrite = await getRowTaskPreview(materializedRoot, "hero", "idle_front");
+  await assert.rejects(access(path.join(materializedRoot, "assets", "hero", "raw")), { code: "ENOENT" });
+  const materialized = await getRowTask(materializedRoot, "hero", "idle_front");
   await access(materialized.reference_paths[1]!);
-  assert.deepEqual(previewWithTools, materialized);
+  assert.deepEqual(previewBeforeWrite, materialized);
   assert.equal(preview.prompt, materialized.prompt);
 });
 
 test("runPipeline reports an explicit timeout message instead of exited 1", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "aisprite-studio-timeout-"));
-  await mkdir(path.join(root, "tools", "sprite_pipeline"), { recursive: true });
-  await writeFile(path.join(root, "tools", "sprite_pipeline", "cli.py"), "import time\ntime.sleep(10)\n");
+  await mkdir(path.join(root, "tools"), { recursive: true });
+  await writeFile(path.join(root, "tools", "sprite-pipeline.mjs"), "setTimeout(() => {}, 10_000);\n");
   const result = await runPipeline(root, ["qa", "assets/hero"], 80);
   assert.notEqual(result.exit_code, 0);
   assert.match(result.output, /timed out after 80ms/);

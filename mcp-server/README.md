@@ -4,11 +4,11 @@ Local stdio bridge that lets MCP-capable AI clients inspect sprite workspaces, r
 
 The server never calls an image API and stores no API key. Image generation remains a capability of the connected AI host. Submitted files are validated as PNG and limited to 32 MiB:
 - frames go to declared `assets/{asset}/frames/{frame}.png` paths and must match `frame_size`;
-- row pictures go to `assets/{asset}/raw/{animation}.png` (64–4096 px per side; default 4K `3840×2560` layout guide with transparent RGBA background, or `chroma` fallback) and are cut into the animation's declared frames by the Python pipeline, all or none.
+- row pictures go to `assets/{asset}/raw/{animation}.png` (64–4096 px per side; default 4K `3840×2560` layout guide with transparent RGBA background, or `chroma` fallback) and are cut into the animation's declared frames in-process by the pure-JS pipeline, all or none.
 
-## Setup
+## Setup (Zero Python Required)
 
-Run from the repository root so the workspace lockfile installs both the editor and MCP dependencies. Row extraction and QA run the Python pipeline, so `requirements.txt` must be installed for `python3`:
+Run from the repository root on **Node.js `22.12+`** so the workspace lockfile installs both the editor and MCP dependencies (no Python or virtualenv is needed; `AISPRITE_STUDIO_ROOT` may point either to `aisprite-studio` or to any external game workspace containing `assets/<name>/request.yml`):
 
 ```bash
 npm ci

@@ -1,5 +1,5 @@
 import { type AssetRequest, type FrameSpec } from "./request.js";
-/** Grid of a row task, as tools/sprite_pipeline/row.py plans it. */
+/** Grid of a row task, as webeditor/src/pipeline/row.js plans it. */
 export interface RowLayout {
     frames: number;
     columns: number;

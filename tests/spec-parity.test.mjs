@@ -1,34 +1,25 @@
-// Python names frames for QA and packing, the MCP server names them for generation and
-// submission. Both must agree, or a submitted frame is invisible to QA.
+// The browser/CLI pipeline (`webeditor/src/pipeline/*` + `tools/sprite-pipeline.mjs`) and the
+// MCP server (`mcp-server/src/*`) share one specification contract for request.yml, frame naming,
+// and 4K/2K/1K row layouts. Both must agree identically.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { access, readdir } from "node:fs/promises";
+import { access, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
-import { frameSpecs, loadRequest } from "../mcp-server/dist/workspace.js";
+import { frameSpecs as mcpFrameSpecs, loadRequest, planRowLayout, rowUpscaleFactor } from "../mcp-server/dist/workspace.js";
+import { RequestSchema } from "../mcp-server/dist/request.js";
+import { loadRequestDisk } from "../tools/sprite-pipeline.mjs";
+import { canvasForResolution, planLayout, upscaleFactor } from "../webeditor/src/pipeline/row.js";
+import { frameSpecs as jsFrameSpecs, validateRequest } from "../webeditor/src/pipeline/spec.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const run = promisify(execFile);
 
-// `request` is a request object, or the path of a request.yml for Python to parse itself.
-async function pythonFrames(request) {
-  const script = [
-    "import json, sys, yaml",
-    "from tools.sprite_pipeline.spec import frame_specs",
-    "arg = sys.argv[1]",
-    "request = json.loads(arg) if arg.startswith('{') else yaml.safe_load(open(arg))",
-    "print(json.dumps([[s['name'], s['animation']] for s in frame_specs(request)]))",
-  ].join("\n");
-  const argument = typeof request === "string" ? request : JSON.stringify(request);
-  return JSON.parse((await run("python3", ["-c", script, argument], { cwd: ROOT })).stdout);
-}
+const pipelineFrames = (request) => jsFrameSpecs(request).map((f) => [f.name, f.animation]);
+const mcpFrames = (request) => mcpFrameSpecs(request).map((f) => [f.name, f.animation]);
 
-const tsFrames = (request) => frameSpecs(request).map((frame) => [frame.name, frame.animation]);
-
-test("Python and the MCP server name the same frames", async () => {
+test("JS pipeline and MCP server name the same frames", () => {
   const request = {
     style: "test",
     frame_size: 64,
@@ -39,23 +30,24 @@ test("Python and the MCP server name the same frames", async () => {
       { action: "walk", direction: "left_up", frames: 12 },
     ],
   };
-  assert.deepEqual(await pythonFrames(request), tsFrames(request));
+  assert.deepEqual(pipelineFrames(request), mcpFrames(request));
 });
 
 test("every bundled request resolves to the same, existing frames in both", async () => {
   const assets = (await readdir(path.join(ROOT, "assets"), { withFileTypes: true })).filter((entry) => entry.isDirectory());
   assert.ok(assets.length > 0);
   for (const { name } of assets) {
-    const expected = tsFrames(await loadRequest(ROOT, name));
-    assert.deepEqual(await pythonFrames(path.join(ROOT, "assets", name, "request.yml")), expected, name);
+    const assetDir = path.join(ROOT, "assets", name);
+    const expected = mcpFrames(await loadRequest(ROOT, name));
+    const diskReq = await loadRequestDisk(assetDir);
+    assert.deepEqual(pipelineFrames(diskReq), expected, name);
     for (const [frame] of expected) {
-      await access(path.join(ROOT, "assets", name, "frames", `${frame}.png`));
+      await access(path.join(assetDir, "frames", `${frame}.png`));
     }
   }
 });
 
-test("CLI and MCP enforce the same identifier alphabet, types and lengths", async () => {
-  const { RequestSchema } = await import("../mcp-server/dist/request.js");
+test("CLI/browser validateRequest and MCP RequestSchema enforce the exact same alphabet, types and lengths", async () => {
   const cases = [];
   for (const field of ["character", "action", "direction"]) {
     for (const value of ["Az_9-", "x".repeat(80), "", "x".repeat(81), "two words", "a/b", "a.b", "x\n", "é", null, 42]) {
@@ -99,43 +91,43 @@ test("CLI and MCP enforce the same identifier alphabet, types and lengths", asyn
   ]) {
     cases.push({ animations });
   }
-  const script = `import json, sys, tempfile
-from pathlib import Path
-from tools.sprite_pipeline.cli import _load_request
-results = []
-with tempfile.TemporaryDirectory() as tmp:
-    for request in json.loads(sys.argv[1]):
-        (Path(tmp) / "request.yml").write_text(json.dumps(request))
-        try:
-            _load_request(Path(tmp))
-            results.append(True)
-        except (ValueError, SystemExit):
-            results.append(False)
-print(json.dumps(results))`;
-  const result = await run("python3", ["-c", script, JSON.stringify(cases)], { cwd: ROOT });
-  assert.deepEqual(JSON.parse(result.stdout), cases.map((request) => RequestSchema.safeParse(request).success));
+
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "aisprite-parity-"));
+  try {
+    for (const request of cases) {
+      const mcpOk = RequestSchema.safeParse(request).success;
+      let jsOk = true;
+      try {
+        validateRequest(request);
+      } catch {
+        jsOk = false;
+      }
+      assert.equal(jsOk, mcpOk, `validateRequest mismatch on ${JSON.stringify(request)}`);
+
+      await writeFile(path.join(tmp, "request.yml"), JSON.stringify(request));
+      let diskOk = true;
+      try {
+        await loadRequestDisk(tmp);
+      } catch {
+        diskOk = false;
+      }
+      assert.equal(diskOk, mcpOk, `loadRequestDisk mismatch on ${JSON.stringify(request)}`);
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
 });
 
-test("TypeScript planRowLayout and rowUpscaleFactor match Python row.py across 1..24 frames and resolutions", async () => {
-  const { planRowLayout, rowUpscaleFactor } = await import("../mcp-server/dist/workspace.js");
-  const tsLayouts = [];
+test("MCP planRowLayout and browser/CLI planLayout match across 1..24 frames and resolutions", () => {
   for (const res of ["1k", "2k", "4k"]) {
+    const canvas = canvasForResolution(res);
     for (let n = 1; n <= 24; n++) {
-      const layout = planRowLayout(n, res);
-      tsLayouts.push([res, n, layout.columns, layout.rows, layout.slot, layout.canvas, Number(rowUpscaleFactor(layout, 1024).toFixed(4))]);
+      const mcp = planRowLayout(n, res);
+      const js = planLayout(n, canvas);
+      assert.deepEqual(
+        [mcp.columns, mcp.rows, mcp.slot, mcp.canvas, Number(rowUpscaleFactor(mcp, 1024).toFixed(4))],
+        [js.columns, js.rows, js.slot, js.canvas, Number(upscaleFactor(js, 1024).toFixed(4))],
+      );
     }
   }
-  const pyScript = [
-    "import json",
-    "from tools.sprite_pipeline.row import canvas_for_resolution, plan_layout, upscale_factor",
-    "out = []",
-    "for res in ('1k', '2k', '4k'):",
-    "    canvas = canvas_for_resolution(res)",
-    "    for n in range(1, 25):",
-    "        l = plan_layout(n, canvas=canvas)",
-    "        out.append([res, n, l.columns, l.rows, l.slot, list(l.canvas), round(upscale_factor(l, 1024), 4)])",
-    "print(json.dumps(out))",
-  ].join("\n");
-  const pyLayouts = JSON.parse((await run("python3", ["-c", pyScript], { cwd: ROOT })).stdout);
-  assert.deepEqual(tsLayouts, pyLayouts);
 });

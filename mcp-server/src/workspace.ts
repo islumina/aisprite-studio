@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { parse } from "yaml";
 import * as z from "zod/v4";
@@ -376,7 +376,40 @@ async function resolveRowTarget(root: string, asset: string, requestedAnimation?
   return { request, dir, animation, frames, canonicalReference };
 }
 
-/** Read-only row task preview: plans layout in TypeScript without spawning Python or writing raw/<animation>.guide.png. */
+interface JsPipelineModule {
+  writeGuideDisk: (assetDir: string, request: AssetRequest, animation: string) => Promise<{
+    guide: string;
+    layout: RowLayout;
+    pose_px: number;
+    upscale: number;
+  }>;
+  extractRowDisk: (
+    assetDir: string,
+    request: AssetRequest,
+    animation: string,
+    rawPath: string,
+    options: { replace: boolean },
+  ) => Promise<{ frames: string[]; scale: number }>;
+  runQaDisk: (assetDir: string, options: {
+    frameNames: string[];
+    expectedSize: number;
+    skipVision: boolean;
+    assetType: AssetRequest["asset_type"];
+    background: AssetRequest["background"];
+  }) => Promise<Record<string, unknown>>;
+  writeQaReportDisk: (report: Record<string, unknown>, outPath: string) => Promise<void>;
+  formatQaConsoleOutput: (report: Record<string, unknown>, expectedSize: number, frameCount: number) => string;
+}
+
+const PIPELINE_MODULE_URL = new URL("../../tools/sprite-pipeline.mjs", import.meta.url);
+let cachedPipeline: Promise<JsPipelineModule> | undefined;
+
+function getJsPipeline(): Promise<JsPipelineModule> {
+  cachedPipeline ??= import(PIPELINE_MODULE_URL.href) as Promise<JsPipelineModule>;
+  return cachedPipeline;
+}
+
+/** Read-only row task preview: plans layout in memory without writing raw/<animation>.guide.png. */
 export async function getRowTaskPreview(root: string, asset: string, requestedAnimation?: string): Promise<RowTask> {
   const { request, dir, animation, frames, canonicalReference } = await resolveRowTarget(root, asset, requestedAnimation);
   const layout = planRowLayout(frames.length, request.row_resolution);
@@ -396,10 +429,9 @@ export async function getRowTaskPreview(root: string, asset: string, requestedAn
 }
 
 export async function getRowTask(root: string, asset: string, requestedAnimation?: string): Promise<RowTask> {
-  const { request, animation, frames, canonicalReference } = await resolveRowTarget(root, asset, requestedAnimation);
-  const result = await runPipeline(root, ["row-guide", path.join("assets", asset), animation], 30_000);
-  if (result.exit_code !== 0) throw new Error(result.output.trim() || `row-guide exited ${result.exit_code}`);
-  const guide = JSON.parse(result.output) as { guide: string; layout: RowLayout; pose_px: number; upscale: number };
+  const { request, dir, animation, frames, canonicalReference } = await resolveRowTarget(root, asset, requestedAnimation);
+  const pipeline = await getJsPipeline();
+  const guide = await pipeline.writeGuideDisk(dir, request, animation);
 
   return {
     asset,
@@ -409,7 +441,7 @@ export async function getRowTask(root: string, asset: string, requestedAnimation
     upscale: guide.upscale,
     warning: rowWarning(frames.length, guide.pose_px, guide.upscale, request.frame_size),
     prompt: rowPrompt(asset, request, frames, guide.layout),
-    reference_paths: [canonicalReference, path.join(root, guide.guide)],
+    reference_paths: [canonicalReference, guide.guide],
   };
 }
 
@@ -417,21 +449,27 @@ export async function submitRow(root: string, asset: string, animation: string, 
   const request = await loadRequest(root, asset);
   safeId(animation, "animation", FRAME_ID);
   animationFrames(request, asset, animation);
-  const target = path.join(assetDirectory(root, asset), "raw", `${animation}.png`);
+  const dir = assetDirectory(root, asset);
+  const target = path.join(dir, "raw", `${animation}.png`);
   // The row picture is the source of truth for these frames, so it is always replaced.
   const saved = await savePng(root, target, encoded, null, true, `Row '${asset}/raw/${animation}.png'`);
-  const args = ["extract-row", path.join("assets", asset), animation, ...(replace ? ["--replace"] : [])];
-  const result = await runPipeline(root, args, 60_000);
-  if (result.exit_code !== 0) throw new Error(result.output.trim() || `extract-row exited ${result.exit_code}`);
-  const report = JSON.parse(result.output) as { frames: string[]; scale: number };
+  const pipeline = await getJsPipeline();
+  let report: { frames: string[]; scale: number };
+  try {
+    report = await pipeline.extractRowDisk(dir, request, animation, target, { replace });
+  } catch (error) {
+    throw new Error(`Row extraction failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
   return { raw: saved.path, frames: report.frames, scale: report.scale };
 }
 
 export async function runPipeline(root: string, args: string[], timeoutMs: number): Promise<{ exit_code: number; output: string }> {
+  const localCli = path.join(root, "tools", "sprite-pipeline.mjs");
+  const cliPath = await isFile(localCli) ? localCli : fileURLToPath(PIPELINE_MODULE_URL);
   return await new Promise((resolve, reject) => {
-    const child = spawn("python3", ["-m", "tools.sprite_pipeline.cli", ...args], {
+    const child = spawn(process.execPath, [cliPath, ...args], {
       cwd: root,
-      env: { ...process.env, PYTHONPYCACHEPREFIX: path.join(tmpdir(), "aisprite-studio-mcp-pycache") },
+      env: process.env,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -470,14 +508,31 @@ export async function runPipeline(root: string, args: string[], timeoutMs: numbe
   });
 }
 
-const QA_TIMEOUT_MS = 60_000;
 const QA_OUTPUT_CHARS = 25_000;
 
 export async function runDeterministicQa(root: string, asset: string): Promise<{ exit_code: number; output: string }> {
-  await loadRequest(root, asset);
-  await assertDirectoryIfPresent(path.join(assetDirectory(root, asset), "frames"), `Asset '${asset}' frames path`);
-  const result = await runPipeline(root, ["qa", path.join("assets", asset), "--skip-vision"], QA_TIMEOUT_MS);
-  return { exit_code: result.exit_code, output: result.output.slice(0, QA_OUTPUT_CHARS) };
+  const request = await loadRequest(root, asset);
+  const dir = assetDirectory(root, asset);
+  await assertDirectoryIfPresent(path.join(dir, "frames"), `Asset '${asset}' frames path`);
+  try {
+    const pipeline = await getJsPipeline();
+    const frameNames = frameSpecs(request).map((spec) => spec.name);
+    const report = await pipeline.runQaDisk(dir, {
+      frameNames,
+      expectedSize: request.frame_size,
+      skipVision: true,
+      assetType: request.asset_type,
+      background: request.background,
+    });
+    await pipeline.writeQaReportDisk(report, path.join(dir, "qa-report.json"));
+    const output = pipeline.formatQaConsoleOutput(report, request.frame_size, frameNames.length);
+    return { exit_code: 0, output: output.slice(0, QA_OUTPUT_CHARS) };
+  } catch (error) {
+    return {
+      exit_code: 1,
+      output: (error instanceof Error ? error.message : String(error)).slice(0, QA_OUTPUT_CHARS),
+    };
+  }
 }
 
 // Only the fields the summary reads; the rest of qa-report.json passes through untouched.

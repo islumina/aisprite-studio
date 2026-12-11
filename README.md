@@ -17,7 +17,8 @@ AI Sprite Studio is a workflow-optimised development platform for game sprite ge
 2. **Native Transparent PNG & Chroma-Key Fallback**: supports native 4-channel RGBA transparent PNG output (`background: transparent`, default — e.g. Gemini Nano Banana 3 with `background: TRANSPARENT`), automatically snapping near-zero alpha and zeroing hidden RGB channels to prevent fringes and bloated files, while rejecting drawn grey/white checkerboards. For hosts without native alpha (`background: chroma`), each frame's key colour is measured from its border, removed, and edge pixels and painted-on glows are unmixed from it.
 3. **Deterministic QA with Scores and Repair Hints**: file format, dimensions, transparency/keyability (including drawn-checkerboard rejection), coverage, and centroid drift per frame; duplicate frames, no motion, scale drift, colour drift, and edge contact per animation. Each animation gets a 0–100 score and actionable hints for the image agent. Visual approval stays a separate gate.
 4. **Packer**: keyed frames are trimmed, identical frames share one rect, and rects are shelf-packed with a gutter into a WebP sheet. `atlas.json` loads in PixiJS and, through its Aseprite `frameTags`, in Phaser's `load.aseprite`. Re-packing keeps the anchors, durations, and state graph tuned in the editor.
-5. **Interactive PixiJS Web Editor**:
+5. **Interactive PixiJS Web Editor & Browser-Native Pipeline**:
+   - **Zero-Backend Browser Pipeline (Web Worker)**: generate and download 4K layout guides, drop in a 4K row PNG or frame PNGs, cut poses, run deterministic 0–100 QA, shelf-pack, preview live, and export native `.webp` / `.png` + `atlas.json` **100% in the browser** — no Python or backend required.
    - **Visual Timeline Scrubber**: per-frame duration editing with instant preview.
    - **Pivot Tuning**: drag-and-drop anchor adjustment with keyboard fine-tuning; onion skin.
    - **Viewport Pan & Zoom**: scroll-wheel zoom and right-click dragging, sharp on high-DPI screens.
@@ -25,7 +26,7 @@ AI Sprite Studio is a workflow-optimised development platform for game sprite ge
    - **Sprite Runtime**: `aispritejs` drives the atlas state graph with deterministic frame timing. Declared number inputs map to WASD and the first trigger to Space.
    - **Prompt Panels**: show the exact task the MCP server gives an agent for the selected animation or frame.
    - **Direct Disk Save**: `POST /api/save` persists the atlas JSON and an optional keyed PNG.
-   - **Host Bridge**: `aibridgejs` exposes bounded iframe commands and read-only editor context to an embedding page; image submission remains local MCP-only.
+   - **Host Bridge**: `aibridgejs` exposes bounded iframe commands and read-only editor context to an embedding page; automated disk submission remains local MCP-only.
    - **Viewer Mode**: at 900 px wide or less the editor becomes a read-only player.
 
 The CLI pack step is gated: `qa-report.json` must contain both `overall: "pass"` and `visual_qa.status: "pass"`. Deterministic checks or `--skip-vision` alone cannot approve generated art.
@@ -34,14 +35,13 @@ The CLI pack step is gated: `qa-report.json` must contain both `overall: "pass"`
 
 ## Quick Start
 
-### 1. Prerequisites & AI Agent Setup
+### 1. Prerequisites & AI Agent Setup (Zero Python Required)
 
-To generate artwork, use an image-capable AI assistant with local MCP or manual task handoff. Preview, deterministic QA, and packing do not require a model API key.
+The entire pixel pipeline (PNG/JPEG decoding, alpha sanitisation, chroma unmixing, 4K layout guide rendering, pose extraction, deterministic QA, and shelf packing) runs in **pure isomorphic JavaScript** across Browser Web Workers and Node.js.
 
-Start a new session with your AI agent in this workspace and send the **First Prompt** (see [AI Assistant Integration](#ai-assistant-integration-for-new-sessions) below). The agent reads [SKILL.md](./SKILL.md) and sets up:
-* **Node.js 22.12+** for the local editor server and MCP bridge
-* **Python 3.10+** with `requirements.txt` (Pillow, NumPy, PyYAML, jsonschema) for keying, QA, and packing
-* **`cwebp`** (Homebrew `webp`, optional) for the WebP sheet
+Start a new session with your AI agent in this workspace and send the **First Prompt** (see [AI Assistant Integration](#ai-assistant-integration-for-new-sessions) below). The agent reads [SKILL.md](./SKILL.md) and checks:
+* **Node.js 22.12+** for the local editor server, CLI pipeline, and in-process stdio MCP server (no Python or virtualenv required)
+* **`cwebp`** (Homebrew `webp`, optional for CLI WebP output; the browser pipeline encodes `.webp` natively via `OffscreenCanvas`)
 
 *(For manual setup, see the commands in [SKILL.md](./SKILL.md).)*
 
@@ -56,11 +56,13 @@ npm run serve
 
 The server binds to `127.0.0.1` by default. For deliberate LAN testing, set `AISPRITE_STUDIO_HOST=0.0.0.0` and open the editor by IP address with `?mode=local` (e.g. `http://192.168.1.20:8080/?mode=local`); the server answers only loopback names and IP literals, and it has no authentication, so do not expose it on an untrusted network.
 
-Open `http://localhost:8080/?char=reimu`. Use the timeline scrubber, pivot adjustments, and chroma key panel.
+Open `http://localhost:8080/?char=reimu`. Use the timeline scrubber, pivot adjustments, Browser Pipeline card, and chroma key panel.
 
 ---
 
 ### 3. Custom Sprite Generation Pipeline
+
+You can either run **100% in the browser** using the **Browser Pipeline (JS)** card (download the 4K Guide PNG → generate in Gemini → drop the 4K PNG onto the card → Export WebP + Export JSON), or automate disk assets via the local MCP server + Node CLI:
 
 #### Step A: Set up the asset folder
 1. Create `assets/my_hero/`.
@@ -72,20 +74,20 @@ Connect the local MCP server, then either:
 - **Row**: call `aisprite_studio_get_row_task`, draw the whole animation in one image with the returned reference and layout guide (default 4K `3840×2560`), and submit it with `aisprite_studio_submit_generated_row`; or
 - **Frame**: call `aisprite_studio_get_generation_task`, generate that frame with every returned reference, and submit it with `aisprite_studio_submit_generated_frame`.
 
-Each row task supports up to 24 frames. More than 6 frames triggers an upscale warning, as does any layout that needs more than 1.25× enlargement. Use frame tasks for 25–240 frames. At `frame_size` 4096, the 24 retained RGBA frames use 24 × 4096² × 4 bytes = 1.5 GiB, plus working memory for extraction. Hosts without MCP can print every pending frame task with `npm run plan -- assets/my_hero`, or use the editor's **Copy active frame task**, and pass the PNG to an MCP-connected agent for validated submission.
+Each row task supports up to 24 frames. More than 6 frames triggers an upscale warning, as does any layout that needs more than 1.25× enlargement. Use frame tasks for 25–240 frames. At `frame_size` 4096, the 24 retained RGBA frames use 24 × 4096² × 4 bytes = 1.5 GiB, plus working memory for extraction. Hosts without MCP can print every pending frame task with `npm run plan -- assets/my_hero`, or use the editor's **Copy active row task** / **Copy active frame task**, and either drop the PNG into **Browser Pipeline (JS)** or pass it to an MCP-connected agent for validated disk submission.
 
 #### Step C: Run QA and repair
 ```bash
-python3 -m tools.sprite_pipeline.cli qa assets/my_hero --skip-vision
+npm run qa -- assets/my_hero --skip-vision
 ```
 QA prints the lowest animation score and its hints; `qa-report.json` holds every check, a `repair_hint` per failing frame, and per-animation `score`, `issues`, and `hints`. Regenerate what it names and run QA again.
 
 #### Step D: Visual review and pack
 After a person (or a vision-capable agent) has reviewed the frames, record the result in `qa-report.json` as `"visual_qa": {"status": "pass"}`. Running QA again rewrites the report, so review last. Then:
 ```bash
-python3 -m tools.sprite_pipeline.cli pack assets/my_hero
+npm run pack -- assets/my_hero
 ```
-`pack --fresh` ignores the anchors, durations, and states saved in an existing `atlas.json`.
+`npm run pack -- assets/my_hero --fresh` ignores the anchors, durations, and states saved in an existing `atlas.json`.
 
 Open `http://localhost:8080/?char=my_hero` to preview and fine-tune the sheet.
 
@@ -163,10 +165,14 @@ We are developing AI Sprite Studio. Read SKILL.md and AGENTS.md, then run the en
 │   │   ├── runtime.js       # aispritejs animator for the atlas state graph
 │   │   ├── chroma-filter.js # GPU chroma key
 │   │   ├── prompts.js       # Prompt panels (MCP tasks, static demo prompts)
+│   │   ├── browser-pipeline.js # Browser-native 4K guide, row cut, QA & packer UI
+│   │   ├── pipeline/        # Isomorphic pure-JS core (png, jpeg, chroma, row, qa, packer, worker)
 │   │   └── ...              # agent-handoff, pose-panels, viewport, timeline, keyboard, bus, constants
 │   └── vendor/              # Vendored PixiJS and ai*js
-├── tools/sprite_pipeline/   # Python: chroma, qa, qa_sequence, row, packer, spec, cli
-├── mcp-server/              # MCP server (TypeScript; dist/ is committed)
+├── tools/
+│   ├── sprite-pipeline.mjs  # Node.js CLI & disk runner (qa, pack, row-guide, extract-row, validate)
+│   └── vendor-update.mjs    # Vendor sync & byte-parity verifier
+├── mcp-server/              # In-process pure-JS MCP server (TypeScript; dist/ is committed)
 ├── prompts/                 # Agent system prompts
 ├── schemas/                 # atlas.schema.json
 ├── docs/                    # Smoke test checklist

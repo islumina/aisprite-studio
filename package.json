@@ -1,6 +1,6 @@
 {
   "name": "aisprite-studio",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -16,12 +16,15 @@
     "pixi.js": "8.23.0"
   },
   "scripts": {
+    "pack": "node tools/sprite-pipeline.mjs pack",
+    "pipeline": "node tools/sprite-pipeline.mjs",
     "plan": "node mcp-server/dist/plan.js",
+    "qa": "node tools/sprite-pipeline.mjs qa",
     "serve": "node server.mjs",
-    "test": "npm run test:server && npm run test:webeditor && npm run test:mcp && npm run test:python && npm run test:parity",
+    "test": "npm run test:server && npm run test:webeditor && npm run test:mcp && npm run test:pipeline && npm run test:parity",
     "test:mcp": "npm --prefix mcp-server run check",
     "test:parity": "node --test tests/spec-parity.test.mjs",
-    "test:python": "python3 -m unittest discover -s tests",
+    "test:pipeline": "node --test tests/pipeline.test.mjs",
     "test:server": "node --test tests/server.test.mjs",
     "test:webeditor": "node --test tests/webeditor.test.mjs",
     "vendor:check": "node tools/vendor-update.mjs --check",

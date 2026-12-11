@@ -8,36 +8,27 @@
 
 當新 session 開始時，依序執行以下命令，確認開發環境與必備工具就緒。
 
-### A. 檢查 Node.js 與 Python 影像工具
+### A. 檢查 Node.js 環境與依賴（零 Python 依賴）
+
+整套去背／Alpha 淨化、4K 格線渲染、切格、Deterministic QA 與 Packer 合圖均已由純 JavaScript（Web Standards + Node 22+）同構實作，無需安裝 Python 或虛擬環境。
 
 ```bash
 # 1. 檢查 Node.js 版本（需要 22.12+）
 node --version
 
-# 2. 檢查 Python 版本（建議 3.10+）
-python3 --version
-
-# 3. 檢查虛擬環境是否存在且已啟動
-which python3
-
-# 4. 檢查 Python 影像套件依賴
-python3 -c "import PIL, numpy, yaml, jsonschema" 2>/dev/null && echo "✓ Python packages OK" || echo "✗ Missing packages"
+# 2. 確認依賴與 MCP server 就緒
+npm ci && npm run test:mcp
 ```
 
-* **安裝指引**：若缺少 Python 套件：
-  ```bash
-  pip install -r requirements.txt
-  ```
+### B. 檢查 WebP 工具（CLI 選用；瀏覽器端原生支援）
 
-### B. 檢查 WebP 工具（可選）
-
-`cwebp` 把合圖壓成 WebP，`packer.py` 會自動偵測並使用；沒有安裝時輸出 PNG。
+瀏覽器端 **Browser Pipeline (JS)** 透過 `OffscreenCanvas` 原生直出 `.webp`；本機 CLI `pack` 則會自動偵測系統 `cwebp`（未安裝時輸出 `.png`）。
 
 ```bash
 which cwebp
 ```
 
-* **安裝指引 (macOS)**：
+* **安裝指引 (macOS，選用)**：
   ```bash
   brew install webp
   ```
@@ -61,13 +52,13 @@ lsof -i :8080
 
 ---
 
-## 2. Sprite Pipeline 操作指南
+## 2. Sprite Pipeline 操作指南（純 JS 驅動）
 
 ### A. 執行 QA 驗證
 ```bash
-python3 -m tools.sprite_pipeline.cli qa assets/{character_name} --skip-vision
+npm run qa -- assets/{character_name} --skip-vision
 ```
-- 逐格檢查：PNG 格式（改副檔名的 JPEG 會報實際格式）、尺寸、背景能否去背、覆蓋率、重心偏移。
+- 逐格檢查：PNG 格式（改副檔名的 JPEG 會報實際格式）、尺寸、透明通道／背景能否去背、覆蓋率、重心偏移。
 - 逐動畫檢查：重複影格與沒有動作、比例漂移、色彩漂移、主體貼邊。
 - 輸出每個動畫 0–100 分與修復提示；終端機印出最低分與前幾條提示，完整內容在 `qa-report.json` 的 `animations` 與各影格的 `repair_hint`。
 - 分數只代表 deterministic checks，100 分也不是視覺核准。
@@ -77,7 +68,7 @@ python3 -m tools.sprite_pipeline.cli qa assets/{character_name} --skip-vision
 
 ### C. 執行 Packer 合圖
 ```bash
-python3 -m tools.sprite_pipeline.cli pack assets/{character_name}
+npm run pack -- assets/{character_name}
 # → 去背、trim、shelf packing，輸出 {name}.webp（沒有 cwebp 時為 .png）與 atlas.json
 # → 保留 atlas.json 中在 editor 調好的 anchor、duration 與 state graph；加 --fresh 則全部重算
 ```
@@ -133,9 +124,9 @@ animations:
 
 ### 步驟 5：驗證、審查與打包
 ```bash
-python3 -m tools.sprite_pipeline.cli qa assets/{name} --skip-vision
+npm run qa -- assets/{name} --skip-vision
 ```
 依修復提示重新生成被點名的影格，直到 QA 通過；接著依第 2B 節記錄視覺審查，最後執行：
 ```bash
-python3 -m tools.sprite_pipeline.cli pack assets/{name}
+npm run pack -- assets/{name}
 ```

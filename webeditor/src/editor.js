@@ -15,6 +15,7 @@ import { hasShortcutModifier, initKeyboard, isInteractiveTarget } from './keyboa
 import { createStudioHostBridge } from './host-bridge.js';
 import { resolveStudioMode } from './mode.js';
 import { configureAgentHandoff } from './agent-handoff.js';
+import { configureBrowserPipeline } from './browser-pipeline.js';
 import { writeClipboard } from './clipboard.js';
 import { createPosePanels } from './pose-panels.js';
 import { createPromptSource, demoFramePrompt, demoRowPrompt, frameStem, planDemoRow } from './prompts.js';
@@ -272,8 +273,27 @@ async function start() {
     await loadAtlas(m.atlas, m.imageUrl, 'Mock Mode');
   }
   setupAgentHandoff();
+  setupBrowserPipeline();
   await hostBridge?.ready(studioContext());
   bridgeReady = true;
+}
+
+let browserPipeline = null;
+function setupBrowserPipeline() {
+  browserPipeline = configureBrowserPipeline({
+    getActiveContext: () => ({
+      asset: currentChar,
+      unit: currentUnit,
+      assetType: atlas?.assetType,
+    }),
+    onPackedAtlas: async ({ atlas: nextAtlas, imageUrl, badge, assetName }) => {
+      await loadAtlas(nextAtlas, imageUrl, badge, assetName);
+      jsonDirty = true;
+      publishStudioContext();
+    },
+    flashLabel,
+    announce,
+  });
 }
 
 // --- Asset loading (served assets/<name>) ---
@@ -317,7 +337,7 @@ async function activeFrameTask() {
       asset: currentChar,
       frame,
       prompt: demoFramePrompt(pb.animation, curFrameIdx, curFrameTotal, frameSize(), frame),
-      note: 'This hosted task is illustrative. Use the local MCP server for validated submission.',
+      note: 'This hosted task is illustrative. Use Browser Pipeline below or the local MCP server for validated submission.',
     };
   }
   const task = await prompts.fetchTask('frame-task', { char: currentChar, frame });
@@ -346,7 +366,7 @@ async function activeRowTask() {
       upscale,
       warning,
       prompt: demoRowPrompt(pb.animation, pb.frames, size),
-      note: 'This hosted 4K row task is illustrative. Use the local MCP server for layout guide PNG generation and validated submission.',
+      note: 'Download the Guide PNG and cut/QA/pack the generated 4K row directly in Browser Pipeline below, or use the local MCP server.',
     };
   }
   const task = await prompts.materializeRowTask(currentChar, pb.animation);
@@ -450,6 +470,12 @@ function playState(name) {
   );
   updatePlayPauseBtn(true);
   reflectUnitUI(name, pb);
+  browserPipeline?.syncDefaults({
+    unit: name,
+    frameCount: pb.frames.length,
+    frameSize: pb.sourceSize?.w,
+    assetType: atlas?.assetType,
+  });
   // Load animation-level prompt
   if (currentChar) loadAnimPrompt(currentChar, pb);
   publishStudioContext();

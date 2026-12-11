@@ -14,7 +14,7 @@ const MCP_JSON_TEMPLATE = {
   },
 };
 const CODEX_TOML_TEMPLATE = '[mcp_servers.aisprite-studio]\ncommand = "node"\nargs = ["/absolute/path/to/aisprite-studio/mcp-server/dist/index.js"]';
-const MANUAL_HANDOFF = 'Use “Copy active row task” (whole animation in 4K) or “Copy active frame task”, give its prompt and references to the image-capable AI, then submit the resulting PNG through a local MCP-capable agent.';
+const MANUAL_HANDOFF = 'Use “Copy active row task” (whole animation in 4K) or “Copy active frame task”, download the 4K Guide PNG below, give the prompt and references to your image AI, then drop the resulting PNG into Browser Pipeline (JS) — or submit through a local MCP-capable agent.';
 
 /**
  * Wire the card's buttons and show whether the local MCP bridge is ready.
@@ -59,7 +59,7 @@ export async function configureAgentHandoff({ staticMode, flashLabel, activeFram
   };
 
   if (staticMode) {
-    status.textContent = 'Hosted demo is read-only. Clone aisprite-studio and connect its local MCP server to generate or submit frames.';
+    status.textContent = 'No local disk server connected — use Browser Pipeline (JS) below to cut, QA & export in-browser, or clone aisprite-studio for local MCP automation.';
     configButton.textContent = 'Copy local setup template';
     return;
   }

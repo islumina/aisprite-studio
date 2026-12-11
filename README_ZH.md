@@ -17,7 +17,8 @@ AI Sprite Studio 是一個專為遊戲美術資產設計的開發平台，支援
 2. **原生透明 PNG 與去背（Chroma Key）雙模式**：預設支援原生 4 通道 RGBA 透明背景 PNG（`background: transparent`，例如 Gemini Nano Banana 3 的 `background: TRANSPARENT`），自動清理微透明雜訊並將 `alpha == 0` 的隱藏 RGB 歸零以避免雜邊與檔案膨脹，並拒絕假灰白棋盤格背景。對不支援原生透明的 host（`background: chroma`），會自動量測每格邊框色去背並還原邊緣與光暈色。
 3. **Deterministic QA、分數與修復提示**：逐格檢查檔案格式、尺寸、透明度／去背品質（含假棋盤格偵測）、覆蓋率與重心偏移；逐動畫檢查重複影格、沒有動作、比例漂移、色彩漂移與貼邊裁切。每個動畫有 0–100 分與可直接交給生圖 agent 的修復提示。visual approval 仍是獨立的關卡。
 4. **合圖打包器**：去背後的影格先 trim，完全相同的影格共用同一塊 rect，再以 shelf packing 加上間距打包成 WebP 合圖。`atlas.json` 可直接給 PixiJS 讀取，也因為帶有 Aseprite `frameTags`，可以用 Phaser 的 `load.aseprite` 載入。重新打包時會保留在 editor 調好的 anchor、duration 與 state graph。
-5. **互動式 PixiJS Web 編輯器**：
+5. **互動式 PixiJS Web 編輯器與瀏覽器原生管線**：
+   - **免後端 Browser Pipeline（Web Worker）**：直接在瀏覽器內產生並下載 4K 編號參考格線、拖入 4K 橫條 PNG 或多張影格 PNG、執行自動切格、0–100 分 Deterministic QA、Shelf 合圖與即時預覽，並透過 `OffscreenCanvas` 原生匯出 `.webp`／`.png` 與 `atlas.json`——**完全不需要 Python 或後端伺服器**。
    - **可視化時間軸**：支援單影格自訂播放時長，即時預覽。
    - **錨點微調**：拖曳與鍵盤方向鍵微調 anchor，支援 onion skin。
    - **畫布平移與縮放**：滾輪縮放、右鍵拖曳畫布，高 DPI 螢幕也清晰。
@@ -25,7 +26,7 @@ AI Sprite Studio 是一個專為遊戲美術資產設計的開發平台，支援
    - **Sprite runtime**：以 `aispritejs` 驅動 atlas 的 state graph 與 deterministic frame timing。graph 宣告的數值 input 對應 WASD，第一個 trigger 對應 Space。
    - **Prompt 面板**：顯示 MCP server 會交給 agent 的完整 task，對應目前選取的動畫或影格。
    - **本地直寫存檔**：`POST /api/save` 寫入 atlas JSON，並可選擇輸出去背 PNG。
-   - **Host Bridge**：以 `aibridgejs` 向嵌入頁面提供受限 iframe 指令與唯讀 editor context；產圖提交仍只能走本機 MCP。
+   - **Host Bridge**：以 `aibridgejs` 向嵌入頁面提供受限 iframe 指令與唯讀 editor context；自動化磁碟提交仍走本機 MCP。
    - **Viewer 模式**：寬度 900 px 以下時切換為唯讀播放器。
 
 CLI pack 設有品質 gate：`qa-report.json` 必須同時具備 `overall: "pass"` 與 `visual_qa.status: "pass"`。僅通過 deterministic checks 或使用 `--skip-vision`，都不能視為生圖已核准。
@@ -34,14 +35,13 @@ CLI pack 設有品質 gate：`qa-report.json` 必須同時具備 `overall: "pass
 
 ## 快速開始
 
-### 1. 環境準備與 AI 助理設定
+### 1. 環境準備與 AI 助理設定（零 Python 依賴）
 
-產生美術內容時，需要具備生圖能力並支援本機 MCP 或 manual handoff 的 AI 助理；預覽、deterministic QA 與 packing 不需要模型 API key。
+整套影像管線（PNG／JPEG 解碼、透明通道淨化、Chroma 去色溢、4K 參考格線渲染、姿勢切格、Deterministic QA 與合圖打包）皆以**純 JavaScript 同構核心**在瀏覽器 Web Worker 與 Node.js 中執行。
 
-在工作區中與 AI 助理開啟新對話，並發送**第一個啟動提示詞**（見下方 [AI 助理協同指南](#ai-助理協同指南適用於新-session)）。助理會閱讀 [SKILL.md](./SKILL.md) 並完成以下安裝：
-* **Node.js 22.12+**，供本機 editor server 與 MCP bridge 使用
-* **Python 3.10+** 與 `requirements.txt`（Pillow、NumPy、PyYAML、jsonschema），供去背、QA 與 packing 使用
-* **`cwebp`**（Homebrew `webp`，可選），用於輸出 WebP 合圖
+在工作區中與 AI 助理開啟新對話，並發送**第一個啟動提示詞**（見下方 [AI 助理協同指南](#ai-助理協同指南適用於新-session)）。助理會閱讀 [SKILL.md](./SKILL.md) 並確認：
+* **Node.js 22.12+**，供本機 editor server、CLI 管線與同程序 stdio MCP server 使用（無需安裝 Python 或虛擬環境）
+* **`cwebp`**（Homebrew `webp`，本機 CLI 輸出 WebP 選用；瀏覽器端已原生支援直出 `.webp`）
 
 *（若需要手動安裝步驟，請參閱 [SKILL.md](./SKILL.md) 中的命令。）*
 
@@ -56,11 +56,13 @@ npm run serve
 
 伺服器預設只綁定 `127.0.0.1`。若確實需要 LAN 測試，請設定 `AISPRITE_STUDIO_HOST=0.0.0.0`，並以 IP 位址加上 `?mode=local` 開啟（例如 `http://192.168.1.20:8080/?mode=local`）。伺服器只接受 loopback 名稱與 IP 位址作為 Host，而且沒有驗證機制，請勿暴露在不受信任的網路。
 
-在瀏覽器中開啟 `http://localhost:8080/?char=reimu`，可以拖曳時間軸、微調錨點（Pivot）或調整去背參數。
+在瀏覽器中開啟 `http://localhost:8080/?char=reimu`，可以拖曳時間軸、微調錨點（Pivot）、使用 **Browser Pipeline (JS)** 卡片，或調整去背參數。
 
 ---
 
-### 3. 自訂 Sprite 製作工作流（AI 協作）
+### 3. 自訂 Sprite 製作工作流（純網頁或 AI MCP 協作）
+
+你可以**全程在瀏覽器內**透過左側 **Browser Pipeline (JS)** 卡片完成（下載 4K Guide PNG → 交給 Gemini 生圖 → 拖回卡片自動切格、QA 與打包 → 匯出 WebP 與 JSON），或搭配本機 MCP server + Node CLI 自動寫入磁碟：
 
 #### 步驟 A：準備資產資料夾
 1. 建立 `assets/my_hero/`。
@@ -72,20 +74,20 @@ npm run serve
 - **Row**：呼叫 `aisprite_studio_get_row_task`，用回傳的參考圖與 layout guide（預設 4K `3840×2560`）把整個動畫畫在一張圖上，再以 `aisprite_studio_submit_generated_row` 提交。
 - **Frame**：呼叫 `aisprite_studio_get_generation_task`，用所有回傳的參考圖產生該影格，再以 `aisprite_studio_submit_generated_frame` 提交。
 
-每個 row task 最多支援 24 格。超過 6 格，或姿勢需要放大超過 1.25 倍時，都會出現放大警告。25–240 格的動畫請使用 frame task。`frame_size` 為 4096 時，保留 24 格 RGBA 影格需要 24 × 4096² × 4 bytes = 1.5 GiB，另需影格擷取時的工作記憶體。沒有 MCP 的 host 可以用 `npm run plan -- assets/my_hero` 印出所有待生成的 frame task，或使用 editor 的 **Copy active frame task**，產圖後交給已連線 MCP 的 agent 提交。
+每個 row task 最多支援 24 格。超過 6 格，或姿勢需要放大超過 1.25 倍時，都會出現放大警告。25–240 格的動畫請使用 frame task。`frame_size` 為 4096 時，保留 24 格 RGBA 影格需要 24 × 4096² × 4 bytes = 1.5 GiB，另需影格擷取時的工作記憶體。沒有 MCP 的 host 可以用 `npm run plan -- assets/my_hero` 印出所有待生成的 frame task，或使用 editor 的 **Copy active row task**／**Copy active frame task**，再把圖拖進 **Browser Pipeline (JS)** 或交給已連線 MCP 的 agent 提交。
 
 #### 步驟 C：QA 與修復
 ```bash
-python3 -m tools.sprite_pipeline.cli qa assets/my_hero --skip-vision
+npm run qa -- assets/my_hero --skip-vision
 ```
 QA 會印出最低的動畫分數與修復提示；`qa-report.json` 記錄所有檢查項目、每個失敗影格的 `repair_hint`，以及每個動畫的 `score`、`issues`、`hints`。重新生成提示中點名的影格，再跑一次 QA。
 
 #### 步驟 D：視覺審查與打包
 由人（或具備視覺能力的 agent）審查影格後，在 `qa-report.json` 記錄 `"visual_qa": {"status": "pass"}`。重新執行 QA 會覆寫報告，所以審查要放在最後。接著：
 ```bash
-python3 -m tools.sprite_pipeline.cli pack assets/my_hero
+npm run pack -- assets/my_hero
 ```
-`pack --fresh` 會忽略既有 `atlas.json` 中儲存的 anchor、duration 與 state。
+`npm run pack -- assets/my_hero --fresh` 會忽略既有 `atlas.json` 中儲存的 anchor、duration 與 state。
 
 在瀏覽器中開啟 `http://localhost:8080/?char=my_hero` 即可預覽並微調合圖。
 
@@ -163,10 +165,14 @@ animations:
 │   │   ├── runtime.js       # 驅動 atlas state graph 的 aispritejs animator
 │   │   ├── chroma-filter.js # GPU 去背
 │   │   ├── prompts.js       # Prompt 面板（MCP task、static demo prompt）
+│   │   ├── browser-pipeline.js # 瀏覽器原生 4K 格線、橫條切格、QA 與合圖打包介面
+│   │   ├── pipeline/        # 純 JS 同構核心（png、jpeg、chroma、row、qa、packer、worker）
 │   │   └── ...              # agent-handoff、pose-panels、viewport、timeline、keyboard、bus、constants
 │   └── vendor/              # Vendored PixiJS 與 ai*js
-├── tools/sprite_pipeline/   # Python：chroma、qa、qa_sequence、row、packer、spec、cli
-├── mcp-server/              # MCP server（TypeScript；dist/ 會 commit）
+├── tools/
+│   ├── sprite-pipeline.mjs  # Node.js CLI 與磁碟執行器（qa、pack、row-guide、extract-row、validate）
+│   └── vendor-update.mjs    # Vendor 同步與逐 byte 檢查
+├── mcp-server/              # 同程序純 JS MCP server（TypeScript；dist/ 會 commit）
 ├── prompts/                 # Agent system prompts
 ├── schemas/                 # atlas.schema.json
 ├── docs/                    # Smoke test 清單

@@ -40,6 +40,8 @@
     <symbol id="icon-pause" viewBox="0 0 24 24"><rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/></symbol>
     <symbol id="icon-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
     <symbol id="icon-refresh-cw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
+    <symbol id="icon-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></symbol>
+    <symbol id="icon-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></symbol>
   </svg>
   <div class="glow"></div>
   <div class="glow-right"></div>
@@ -145,6 +147,61 @@
           <button class="btn btn-sm" id="btn-copy-agent-task">Copy active frame task</button>
         </div>
         <p class="muted-note" style="margin-bottom: 0;">MCP-capable AI can read references, submit a 4K row or frame PNG, and run deterministic QA. Visual approval remains a separate gate.</p>
+      </div>
+
+      <div class="sidebar-title">Browser Pipeline (JS)</div>
+      <div class="card" id="browser-pipeline-card">
+        <div class="bp-grid">
+          <div>
+            <label for="bp-action">Action</label>
+            <input type="text" id="bp-action" class="anchor-input" value="idle" maxlength="80">
+          </div>
+          <div>
+            <label for="bp-frames">Frames</label>
+            <input type="number" id="bp-frames" class="anchor-input" min="1" max="24" step="1" value="4">
+          </div>
+          <div>
+            <label for="bp-frame-size">Size</label>
+            <select id="bp-frame-size">
+              <option value="256">256px</option>
+              <option value="512" selected>512px</option>
+              <option value="1024">1024px</option>
+            </select>
+          </div>
+          <div>
+            <label for="bp-resolution">Guide</label>
+            <select id="bp-resolution">
+              <option value="4k" selected>4K Row</option>
+              <option value="2k">2K Row</option>
+              <option value="1k">1K Row</option>
+            </select>
+          </div>
+          <div>
+            <label for="bp-background">Background</label>
+            <select id="bp-background">
+              <option value="transparent" selected>Transparent RGBA</option>
+              <option value="chroma">Chroma screen</option>
+            </select>
+          </div>
+          <div>
+            <label for="bp-asset-type">Type</label>
+            <select id="bp-asset-type">
+              <option value="character" selected>Character</option>
+              <option value="object">Object</option>
+              <option value="effect">Effect</option>
+            </select>
+          </div>
+        </div>
+        <div class="bp-dropzone" id="bp-dropzone">
+          <button type="button" class="btn btn-sm" id="btn-bp-guide"><svg class="icon icon-sm" aria-hidden="true"><use href="#icon-download"/></svg> Download Guide PNG</button>
+          <button type="button" class="btn btn-sm primary" id="btn-bp-import"><svg class="icon icon-sm" aria-hidden="true"><use href="#icon-upload"/></svg> Cut, QA &amp; Pack PNG(s)</button>
+          <input type="file" id="bp-file-input" aria-label="Import 4K row PNG or frame PNG files" accept="image/png,image/jpeg" multiple hidden>
+        </div>
+        <div class="bp-export" id="bp-export-row" hidden>
+          <button type="button" class="btn btn-sm" id="btn-bp-export-webp"><svg class="icon icon-sm" aria-hidden="true"><use href="#icon-download"/></svg> Export WebP</button>
+          <button type="button" class="btn btn-sm" id="btn-bp-export-png"><svg class="icon icon-sm" aria-hidden="true"><use href="#icon-download"/></svg> Export PNG</button>
+        </div>
+        <p id="bp-status" class="muted-note bp-status" role="status">Drop 1 row PNG (cuts poses) or multiple frame PNGs to run QA &amp; pack in-browser.</p>
       </div>
 
       <div class="sidebar-title">Canvas</div>

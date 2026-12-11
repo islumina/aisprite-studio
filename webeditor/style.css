@@ -231,6 +231,36 @@ kbd.key-active { background: rgba(99,102,241,0.4); border-color: var(--primary);
   .timeline-container { scroll-behavior: auto; }
 }
 
+/* Browser Pipeline (in-browser Web Worker row cut, QA & packer) */
+.bp-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 0.45rem; margin-bottom: 0.5rem;
+}
+.bp-grid label {
+  display: block; font-size: 0.66rem; color: var(--text-muted); margin-bottom: 0.18rem;
+  text-transform: uppercase; letter-spacing: 0.4px;
+}
+.bp-grid select, .bp-grid input {
+  width: 100%; box-sizing: border-box; padding: 0.35rem 0.45rem;
+  background: rgba(0, 0, 0, 0.3); border: 1px solid var(--border); border-radius: 6px;
+  color: var(--text); font-size: 0.78rem;
+}
+.bp-dropzone {
+  display: grid; gap: 0.38rem; padding: 0.5rem;
+  border: 1px dashed var(--border); border-radius: 8px;
+  background: rgba(106, 77, 255, 0.05); transition: border-color 0.15s, background 0.15s;
+}
+.bp-dropzone.drag-over {
+  border-color: var(--primary); background: rgba(106, 77, 255, 0.18);
+}
+.bp-export {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 0.38rem; margin-top: 0.4rem;
+}
+.bp-export[hidden] { display: none; }
+.bp-status { margin: 0.45rem 0 0; line-height: 1.4; word-break: break-word; }
+.bp-status[data-tone="ok"] { color: #6ee7b7; }
+.bp-status[data-tone="warn"] { color: #fcd34d; }
+.bp-status[data-tone="error"] { color: #fda4af; }
+
 /* Viewer mode. The three-panel editor needs about 1100px, so narrow screens get a
    single column: header, preview, state picker, playback. Editing stays desktop-only. */
 .viewer-only { display: none; }

@@ -52,7 +52,7 @@ function failure(error: unknown): CallToolResult {
 
 export function createServer(): McpServer {
   const server = new McpServer(
-    { name: "aisprite-studio-mcp-server", version: "0.1.0" },
+    { name: "aisprite-studio-mcp-server", version: "0.2.0" },
     {
       instructions: "Use aisprite_studio_list_assets first. Existing bundled generated images are failed, unapproved artifacts. Repair the canonical reference with aisprite_studio_get_reference_task when needed. Then either draw a whole animation in one image with aisprite_studio_get_row_task (most consistent; defaults to 4K canvas and transparent RGBA PNG unless background is 'chroma') or generate the exact frame returned by aisprite_studio_get_generation_task, always using every returned reference. Submit the PNG and run deterministic QA. Deterministic QA is not visual approval and never authorises packing.",
     },

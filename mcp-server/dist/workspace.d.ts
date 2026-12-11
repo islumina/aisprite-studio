@@ -70,7 +70,7 @@ export declare function submitReference(root: string, asset: string, encoded: st
 }>;
 export declare function planRowLayout(frames: number, resolution?: AssetRequest["row_resolution"]): RowLayout;
 export declare function rowUpscaleFactor(layout: RowLayout, frameSize: number): number;
-/** Read-only row task preview: plans layout in TypeScript without spawning Python or writing raw/<animation>.guide.png. */
+/** Read-only row task preview: plans layout in memory without writing raw/<animation>.guide.png. */
 export declare function getRowTaskPreview(root: string, asset: string, requestedAnimation?: string): Promise<RowTask>;
 export declare function getRowTask(root: string, asset: string, requestedAnimation?: string): Promise<RowTask>;
 export declare function submitRow(root: string, asset: string, animation: string, encoded: string, replace: boolean): Promise<{

@@ -9,7 +9,7 @@ Handles three asset categories: **Character**, **Object**, **Effect**.
 ## Execution & Delegation Rules
 
 1. **NO Subagents for Image Generation**: One image-capable agent MUST own a generation sequence and retain its references. Do not split one asset across parallel agents, as this leads to style and context inconsistencies.
-2. **Delegation of Scripts**: Non-creative, deterministic tasks (like running `packer.py`, QA scripts, or file copying) may be delegated or run as background tasks.
+2. **Delegation of Scripts**: Non-creative, deterministic tasks (like running `tools/sprite-pipeline.mjs`, QA scripts, or file copying) may be delegated or run as background tasks.
 3. **Personal Inspection**: Even if tasks are delegated or run via scripts, the main agent MUST personally review the final output (e.g., checking log files, verifying completion) to ensure everything is correct before concluding the task.
 
 ## Asset Categories
@@ -82,7 +82,7 @@ When QA fails a frame, re-generate using multi-turn image editing:
 **Output artifacts**:
 - `assets/{name}/qa-report.json` — structured validation report
 
-**Deterministic checks** (`python3 -m tools.sprite_pipeline.cli qa`, or `aisprite_studio_run_deterministic_qa`, which also returns a scored summary):
+**Deterministic checks** (`node tools/sprite-pipeline.mjs qa`, or `aisprite_studio_run_deterministic_qa`, which also returns a scored summary):
 1. **Per frame**: the file exists and is PNG data (a renamed JPEG fails with its real format), dimensions match `frame_size`, the background is already transparent RGBA (or one keyable chroma colour in `chroma` mode, never a drawn checkerboard), the keyed subject covers 5–95% of the frame, and its centroid does not jump from the previous frame.
 2. **Per animation**: duplicate frames (including a last frame that copies frame 0) and no motion, scale drift and colour drift against the surrounding frames, and a subject touching the canvas edge.
 3. **Score and hints**: each animation gets a 0–100 score, `issues`, and `hints`; the report's `score` is the lowest animation score. Every failing frame gets a `repair_hint` the Generation Agent can act on.

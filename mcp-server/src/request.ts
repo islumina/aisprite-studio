@@ -1,5 +1,5 @@
 // request.yml schema and the frame list it declares. Frame names must match
-// tools/sprite_pipeline/spec.py; tests/spec-parity.test.mjs checks both.
+// webeditor/src/pipeline/spec.js; tests/spec-parity.test.mjs checks both.
 import * as z from "zod/v4";
 
 export const ASSET_ID = /^[A-Za-z0-9_-]{1,80}$/;

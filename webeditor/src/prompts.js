@@ -28,7 +28,7 @@ export function frameStem(pb, frameIdx) {
   return frameName(pb?.animation ?? 'frame', frameIdx);
 }
 
-/** Plan a square-slot row grid matching tools/sprite_pipeline/row.py:plan_layout. */
+/** Plan a square-slot row grid matching webeditor/src/pipeline/row.js:planLayout. */
 export function planDemoRowLayout(frames, canvas = DEMO_ROW_CANVAS) {
   const count = Math.max(1, Math.trunc(frames));
   let best = null;
