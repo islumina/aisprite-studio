@@ -81,6 +81,11 @@ export function configureBrowserPipeline({
 
   if (!btnGuide || !btnImport || !fileInput) return null;
 
+  for (const el of [actionInput, framesInput, sizeSelect, typeSelect]) {
+    el?.addEventListener("input", () => { el.dataset.touched = "1"; });
+    el?.addEventListener("change", () => { el.dataset.touched = "1"; });
+  }
+
   let worker = null;
   let reqId = 0;
   const pending = new Map();

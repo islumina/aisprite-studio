@@ -14,11 +14,11 @@ import { setupTimeline } from './timeline.js';
 import { hasShortcutModifier, initKeyboard, isInteractiveTarget } from './keyboard.js';
 import { createStudioHostBridge } from './host-bridge.js';
 import { resolveStudioMode } from './mode.js';
-import { configureAgentHandoff } from './agent-handoff.js';
-import { configureBrowserPipeline } from './browser-pipeline.js';
+import { configureAgentHandoff } from './agent-handoff.js?v=0.2.1';
+import { configureBrowserPipeline } from './browser-pipeline.js?v=0.2.1';
 import { writeClipboard } from './clipboard.js';
 import { createPosePanels } from './pose-panels.js';
-import { createPromptSource, demoFramePrompt, demoRowPrompt, frameStem, planDemoRow } from './prompts.js';
+import { createPromptSource, demoFramePrompt, demoRowPrompt, frameStem, planDemoRow } from './prompts.js?v=0.2.1';
 import { ANCHOR_DRAG_THROTTLE_MS, DEFAULT_ANCHOR, DEFAULT_SOURCE_SIZE, parseAnchorValue } from './constants.js';
 
 // --- Utilities ---
@@ -265,6 +265,7 @@ async function start() {
   }
 
   const charName = els.characterSelect?.value || 'reimu';
+  setupBrowserPipeline();
   try {
     await loadAsset(charName);
   } catch (e) {
@@ -273,7 +274,6 @@ async function start() {
     await loadAtlas(m.atlas, m.imageUrl, 'Mock Mode');
   }
   setupAgentHandoff();
-  setupBrowserPipeline();
   await hostBridge?.ready(studioContext());
   bridgeReady = true;
 }
