@@ -182,12 +182,22 @@ export function configureBrowserPipeline({
     }
   });
 
+  const MAX_BROWSER_FILES = 240;
+  const MAX_BROWSER_FILE_BYTES = 32 * 1024 * 1024;
+
   async function handleFiles(fileList) {
     const files = Array.from(fileList ?? []).filter((f) => f && f.size > 0);
     if (files.length === 0) return;
 
     btnImport.classList.add("busy");
     try {
+      if (files.length > MAX_BROWSER_FILES) {
+        throw new Error(`Too many files (${files.length}); select at most ${MAX_BROWSER_FILES} frame PNGs.`);
+      }
+      const oversized = files.find((f) => f.size > MAX_BROWSER_FILE_BYTES);
+      if (oversized) {
+        throw new Error(`File '${oversized.name}' exceeds the 32 MiB browser safety limit.`);
+      }
       let result;
       let spec;
       if (files.length === 1) {

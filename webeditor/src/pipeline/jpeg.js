@@ -151,8 +151,10 @@ export function decodeJpeg(input) {
     if (marker === 0xd9) break;
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
 
+    if (pos + 2 > bytes.length) throw new Error("Truncated JPEG marker segment");
     const segLen = (bytes[pos] << 8) | bytes[pos + 1];
     const segEnd = pos + segLen;
+    if (segLen < 2 || segEnd > bytes.length) throw new Error("Invalid JPEG segment length");
 
     if (marker === 0xdb) {
       // DQT
@@ -161,27 +163,41 @@ export function decodeJpeg(input) {
         const info = bytes[p++];
         const precision = info >> 4;
         const id = info & 0x0f;
+        const step = precision ? 2 : 1;
+        if (id > 3 || p + 64 * step > segEnd) throw new Error("Invalid JPEG DQT segment");
         const qt = new Int32Array(64);
         for (let i = 0; i < 64; i++) {
           qt[ZIGZAG[i]] = precision ? ((bytes[p] << 8) | bytes[p + 1]) : bytes[p];
-          p += precision ? 2 : 1;
+          p += step;
         }
         quantTables[id] = qt;
       }
     } else if (marker === 0xc0 || marker === 0xc1) {
       // SOF0 / SOF1
+      if (segLen < 8) throw new Error("Truncated JPEG SOF segment");
       const precision = bytes[pos + 2];
       if (precision !== 8) throw new Error(`Unsupported JPEG sample precision ${precision}`);
       height = (bytes[pos + 3] << 8) | bytes[pos + 4];
       width = (bytes[pos + 5] << 8) | bytes[pos + 6];
+      if (width < 1 || height < 1 || width > 8192 || height > 8192 || width * height > 16_777_216) {
+        throw new Error(`JPEG dimensions ${width}x${height} exceed safety limit`);
+      }
       const numComp = bytes[pos + 7];
+      if ((numComp !== 1 && numComp !== 3) || segLen < 8 + numComp * 3) {
+        throw new Error(`Unsupported JPEG component count ${numComp}`);
+      }
       components = [];
       let p = pos + 8;
       for (let i = 0; i < numComp; i++) {
         const id = bytes[p];
         const hv = bytes[p + 1];
+        const h = hv >> 4;
+        const v = hv & 0x0f;
         const qId = bytes[p + 2];
-        components.push({ id, h: hv >> 4, v: hv & 0x0f, qId, pred: 0, dcId: 0, acId: 0, blocks: null });
+        if (h < 1 || h > 4 || v < 1 || v > 4 || qId > 3) {
+          throw new Error("Invalid JPEG component sampling factors");
+        }
+        components.push({ id, h, v, qId, pred: 0, dcId: 0, acId: 0, blocks: null });
         p += 3;
       }
     } else if (marker === 0xc4) {
@@ -191,20 +207,27 @@ export function decodeJpeg(input) {
         const info = bytes[p++];
         const tableClass = info >> 4;
         const id = info & 0x0f;
+        if (id > 3 || p + 16 > segEnd) throw new Error("Invalid JPEG DHT header");
         const lengths = bytes.subarray(p, p + 16);
         p += 16;
         let total = 0;
         for (let i = 0; i < 16; i++) total += lengths[i];
+        if (p + total > segEnd) throw new Error("Truncated JPEG DHT symbols");
         const symbols = bytes.subarray(p, p + total);
         p += total;
         if (tableClass === 0) dcTables[id] = buildHuffman(lengths, symbols);
         else acTables[id] = buildHuffman(lengths, symbols);
       }
     } else if (marker === 0xdd) {
+      if (segLen < 4) throw new Error("Truncated JPEG DRI segment");
       restartInterval = (bytes[pos + 2] << 8) | bytes[pos + 3];
     } else if (marker === 0xda) {
       // SOS
+      if (components.length === 0) throw new Error("JPEG SOS before SOF");
       const scanCompsCount = bytes[pos + 2];
+      if (scanCompsCount < 1 || segLen < 3 + scanCompsCount * 2) {
+        throw new Error("Invalid JPEG SOS header");
+      }
       const scanComps = [];
       let p = pos + 3;
       for (let i = 0; i < scanCompsCount; i++) {
@@ -257,6 +280,9 @@ export function decodeJpeg(input) {
             const qt = quantTables[c.qId];
             const dcHuff = dcTables[c.dcId];
             const acHuff = acTables[c.acId];
+            if (!qt || !dcHuff || !acHuff) {
+              throw new Error("JPEG scan references missing quantisation or Huffman table");
+            }
             for (let vy = 0; vy < c.v; vy++) {
               for (let hx = 0; hx < c.h; hx++) {
                 coeffs.fill(0);

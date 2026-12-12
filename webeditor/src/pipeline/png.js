@@ -44,19 +44,27 @@ function chunkType(bytes, off) {
   return String.fromCharCode(bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]);
 }
 
-async function zlibTransform(input, mode) {
+export const MAX_IMAGE_SIDE = 8192;
+export const MAX_IMAGE_PIXELS = 16_777_216; // 4096 × 4096 (64 MiB RGBA)
+export const MAX_DECOMPRESSED_BYTES = 136 * 1024 * 1024; // 16-bit RGBA 4096×4096 + scanline filter bytes
+
+async function zlibTransform(input, mode, maxOutputBytes = MAX_DECOMPRESSED_BYTES) {
   const StreamCtor = mode === "compress" ? globalThis.CompressionStream : globalThis.DecompressionStream;
   const stream = new StreamCtor("deflate");
   const writer = stream.writable.getWriter();
-  const writePromise = writer.write(input).then(() => writer.close());
+  const writePromise = writer.write(input).then(() => writer.close()).catch(() => {});
   const chunks = [];
   let total = 0;
   const reader = stream.readable.getReader();
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
-    chunks.push(value);
     total += value.byteLength;
+    if (mode === "decompress" && total > maxOutputBytes) {
+      await reader.cancel().catch(() => {});
+      throw new Error(`PNG decompressed stream exceeds ${maxOutputBytes} byte safety limit`);
+    }
+    chunks.push(value);
   }
   await writePromise;
   const out = new Uint8Array(total);
@@ -373,6 +381,10 @@ export async function decodePng(input) {
     pos += 12 + len;
   }
 
+  if (width < 1 || height < 1 || width > MAX_IMAGE_SIDE || height > MAX_IMAGE_SIDE || width * height > MAX_IMAGE_PIXELS) {
+    throw new Error(`PNG dimensions ${width}x${height} exceed safety limit (${MAX_IMAGE_SIDE}px side, ${MAX_IMAGE_PIXELS} pixels)`);
+  }
+
   const channels = CHANNELS_BY_COLOR_TYPE[colorType];
   if (!channels) throw new Error(`Unsupported PNG colorType ${colorType}`);
 
@@ -382,7 +394,11 @@ export async function decodePng(input) {
     compressed.set(chunk, off);
     off += chunk.byteLength;
   }
-  const raw = await zlibTransform(compressed, "decompress");
+  const maxRawBytes = Math.min(
+    MAX_DECOMPRESSED_BYTES,
+    Math.ceil((width * channels * bitDepth) / 8 + 8) * (height + 16) * 2,
+  );
+  const raw = await zlibTransform(compressed, "decompress", maxRawBytes);
   const outRgba = new Uint8Array(width * height * 4);
 
   if (interlace === 0) {

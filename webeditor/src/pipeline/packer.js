@@ -251,10 +251,10 @@ export async function packFramesInMemory({
     const anchor = autoAnchor(boxes[animation], frameSize, assetType);
     for (const name of names) {
       frames[name].anchor = { ...anchor };
-      const tuned = prevFrames[name];
+      const tuned = Object.hasOwn(prevFrames, name) ? prevFrames[name] : null;
       if (tuned && typeof tuned === "object" && !Array.isArray(tuned)) {
-        if ("anchor" in tuned) frames[name].anchor = tuned.anchor;
-        if ("duration" in tuned) frames[name].duration = tuned.duration;
+        if (Object.hasOwn(tuned, "anchor")) frames[name].anchor = tuned.anchor;
+        if (Object.hasOwn(tuned, "duration")) frames[name].duration = tuned.duration;
       }
     }
   }
@@ -280,7 +280,9 @@ export async function packFramesInMemory({
   };
 
   for (const [key, value] of Object.entries(prev)) {
-    if (!PACKER_KEYS.has(key)) atlas[key] = value;
+    if (!PACKER_KEYS.has(key) && key !== "__proto__" && key !== "constructor" && key !== "prototype") {
+      Object.defineProperty(atlas, key, { value, writable: true, enumerable: true, configurable: true });
+    }
   }
 
   const sheetPngBytes = await encodePng(sheetW, sheetH, sheetData);

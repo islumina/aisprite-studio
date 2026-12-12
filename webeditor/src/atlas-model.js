@@ -25,6 +25,10 @@ export function inferOnEnd(name) {
 }
 
 // --- Normalisation ----------------------------------------------------------
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const isSafeKey = (key) => typeof key === 'string' && !UNSAFE_KEYS.has(key);
+const own = (obj, key) => (obj && typeof obj === 'object' && isSafeKey(key) && Object.hasOwn(obj, key)) ? obj[key] : undefined;
+
 /**
  * Whether the atlas declares an aispritejs control block (`inputs` / `states` /
  * `transitions`). Such an atlas is parsed strictly by aispritejs; one without
@@ -52,7 +56,12 @@ export function normaliseAtlas(atlas) {
   // Ensure every animation has a playback config (objects rely on it; characters
   // mirror it from their state for a single source of truth).
   for (const animName of Object.keys(atlas.animations)) {
-    const cfg = atlas.animationConfig[animName] || {};
+    if (!isSafeKey(animName)) {
+      delete atlas.animations[animName];
+      continue;
+    }
+    const existing = own(atlas.animationConfig, animName);
+    const cfg = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {};
     if (cfg.loop === undefined && cfg.onEnd === undefined) cfg.onEnd = inferOnEnd(animName);
     if (cfg.onEnd === undefined) cfg.onEnd = cfg.loop === false ? 'hold' : 'loop';
     atlas.animationConfig[animName] = cfg;
@@ -79,7 +88,7 @@ export function normaliseAtlas(atlas) {
 export function getUnits(atlas) {
   if (hasControlBlock(atlas)) {
     return Object.entries(atlas.states ?? {})
-      .filter(([, def]) => def !== null && typeof def === 'object' && !Array.isArray(def))
+      .filter(([name, def]) => isSafeKey(name) && def !== null && typeof def === 'object' && !Array.isArray(def))
       .map(([name, def]) => ({
         name,
         animation: def.animation,
@@ -89,16 +98,18 @@ export function getUnits(atlas) {
         kind: 'state',
       }));
   }
-  return Object.keys(atlas.animations ?? {}).map((name) => {
-    const cfg = atlas.animationConfig?.[name] || {};
-    return {
-      name,
-      animation: name,
-      onEnd: cfg.onEnd ?? 'loop',
-      sourcePose: cfg.sourcePose,
-      kind: 'animation',
-    };
-  });
+  return Object.keys(atlas.animations ?? {})
+    .filter(isSafeKey)
+    .map((name) => {
+      const cfg = own(atlas.animationConfig, name) || {};
+      return {
+        name,
+        animation: name,
+        onEnd: cfg.onEnd ?? 'loop',
+        sourcePose: cfg.sourcePose,
+        kind: 'animation',
+      };
+    });
 }
 
 /**
@@ -120,16 +131,17 @@ export function initialUnit(atlas) {
  * @returns {{ frames: string[], onEnd: string, loop: boolean, durationMs: number, anchor: {x:number,y:number} } | null}
  */
 export function resolvePlayback(atlas, unitName) {
+  if (!isSafeKey(unitName)) return null;
   const unit = getUnits(atlas).find((u) => u.name === unitName);
-  if (!unit) return null;
-  const frameKeys = atlas.animations[unit.animation] || [];
-  if (frameKeys.length === 0) return null;
+  if (!unit || !isSafeKey(unit.animation)) return null;
+  const frameKeys = own(atlas.animations, unit.animation) || [];
+  if (!Array.isArray(frameKeys) || frameKeys.length === 0) return null;
 
-  const first = atlas.frames[frameKeys[0]] || {};
-  const cfg = atlas.animationConfig[unit.animation] || {};
+  const first = own(atlas.frames, frameKeys[0]) || {};
+  const cfg = own(atlas.animationConfig, unit.animation) || {};
   // aispritejs applies state.speed at playback; these values are for the UI,
   // which shows the time a frame is on screen.
-  const speed = (unit.kind === 'state' && atlas.states[unitName]?.speed) || 1;
+  const speed = (unit.kind === 'state' && own(atlas.states, unitName)?.speed) || 1;
   const frameFallback = atlas.defaultFrameDuration || DEFAULT_FRAME_DURATION_MS; // as runtime.js gives the animator
   const rawDurationMs = cfg.fps ? Math.round(1000 / cfg.fps) : (first.duration || frameFallback);
   const durationMs = Math.max(1, Math.round(rawDurationMs / speed));
@@ -141,7 +153,7 @@ export function resolvePlayback(atlas, unitName) {
     loop: (unit.onEnd ?? 'loop') === 'loop',
     durationMs,
     frameDurations: frameKeys.map((fk) => Math.max(1, Math.round(
-      (atlas.frames[fk]?.duration || frameFallback) / speed,
+      (own(atlas.frames, fk)?.duration || frameFallback) / speed,
     ))),
     anchor: first.anchor || { ...DEFAULT_ANCHOR },
     sourceSize: first.sourceSize || { ...DEFAULT_SOURCE_SIZE },
@@ -152,19 +164,20 @@ export function resolvePlayback(atlas, unitName) {
 
 /** Set a unit's end behaviour ('loop' | 'hold' | '<stateName>') and republish. */
 export function setOnEnd(atlas, unitName, onEnd) {
-  if (typeof onEnd !== 'string' || !onEnd) return;
+  if (!isSafeKey(unitName) || typeof onEnd !== 'string' || !onEnd || !isSafeKey(onEnd)) return;
   const units = getUnits(atlas);
   if (!units.some((u) => u.name === unitName)) return;
   if (onEnd !== 'loop' && onEnd !== 'hold') {
     if (onEnd === unitName || !units.some((u) => u.name === onEnd)) return;
   }
-  if (hasControlBlock(atlas) && atlas.states?.[unitName]) {
-    const state = atlas.states[unitName];
+  const state = hasControlBlock(atlas) ? own(atlas.states, unitName) : undefined;
+  if (state) {
     state.loop = onEnd === 'loop';
     if (onEnd === 'loop' || onEnd === 'hold') delete state.onEnd;
     else state.onEnd = onEnd;
   } else {
-    const cfg = (atlas.animationConfig[unitName] = atlas.animationConfig[unitName] || {});
+    const existing = own(atlas.animationConfig, unitName);
+    const cfg = (atlas.animationConfig[unitName] = existing && typeof existing === 'object' ? existing : {});
     cfg.onEnd = onEnd;
     cfg.loop = onEnd === 'loop';
   }
@@ -175,10 +188,11 @@ export function setOnEnd(atlas, unitName, onEnd) {
 export function setDuration(atlas, unitName, durationMs) {
   const unit = getUnits(atlas).find((u) => u.name === unitName);
   if (!unit) return;
-  const speed = (unit.kind === 'state' && atlas.states[unitName]?.speed) || 1;
+  const speed = (unit.kind === 'state' && own(atlas.states, unitName)?.speed) || 1;
   const storedDuration = Math.max(1, Math.round(durationMs * speed));
-  for (const fk of atlas.animations[unit.animation] || []) {
-    if (atlas.frames[fk]) atlas.frames[fk].duration = storedDuration;
+  for (const fk of own(atlas.animations, unit.animation) || []) {
+    const frame = own(atlas.frames, fk);
+    if (frame) frame.duration = storedDuration;
   }
   bus.emit(EV.ATLAS_CHANGED, { reason: `duration:${unitName}` });
 }
@@ -188,10 +202,10 @@ export function setDuration(atlas, unitName, durationMs) {
  * When `unitName` names a state with `speed`, scales to stored duration like `setDuration`.
  */
 export function setFrameDuration(atlas, frameKey, durationMs, unitName) {
-  const frame = atlas.frames?.[frameKey];
+  const frame = own(atlas.frames, frameKey);
   if (!frame) return;
   const unit = unitName ? getUnits(atlas).find((u) => u.name === unitName) : null;
-  const speed = (unit?.kind === 'state' && atlas.states?.[unitName]?.speed) || 1;
+  const speed = (unit?.kind === 'state' && own(atlas.states, unitName)?.speed) || 1;
   frame.duration = Math.max(1, Math.round(durationMs * speed));
   bus.emit(EV.ATLAS_CHANGED, { reason: `frame-duration:${frameKey}` });
 }
@@ -214,8 +228,9 @@ export function summariseFrameDurations(frameDurations) {
 export function setAnchor(atlas, unitName, anchor) {
   const unit = getUnits(atlas).find((u) => u.name === unitName);
   if (!unit) return;
-  for (const fk of atlas.animations[unit.animation] || []) {
-    if (atlas.frames[fk]) atlas.frames[fk].anchor = { ...anchor };
+  for (const fk of own(atlas.animations, unit.animation) || []) {
+    const frame = own(atlas.frames, fk);
+    if (frame) frame.anchor = { ...anchor };
   }
   bus.emit(EV.ATLAS_CHANGED, { reason: `anchor:${unitName}` });
 }
@@ -224,7 +239,8 @@ export function setAnchor(atlas, unitName, anchor) {
 export function setAnchorAll(atlas, anchor) {
   if (atlas.frames) {
     for (const fk of Object.keys(atlas.frames)) {
-      if (atlas.frames[fk]) atlas.frames[fk].anchor = { ...anchor };
+      const frame = own(atlas.frames, fk);
+      if (frame) frame.anchor = { ...anchor };
     }
   }
   bus.emit(EV.ATLAS_CHANGED, { reason: 'anchor:all' });

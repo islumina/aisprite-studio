@@ -709,3 +709,17 @@ test("start() initializes Browser Pipeline before staticMode early return so hos
   assert.equal(sanitiseIdentifier("  walk front!@#  ", "idle"), "walk_front");
   assert.equal(sanitiseIdentifier("___", "idle"), "idle");
 });
+
+test("normaliseAtlas and atlas mutators block __proto__, constructor, and prototype pollution", async () => {
+  const { getUnits } = await import("../webeditor/src/atlas-model.js");
+  const malicious = JSON.parse(
+    '{"animations":{"__proto__":["f0"],"constructor":["f0"],"idle":["f0"]},"frames":{"f0":{"duration":100},"__proto__":{"pollutedFrame":true}}}',
+  );
+  const clean = normaliseAtlas(malicious);
+  assert.equal(({}).onEnd, undefined, "Object.prototype.onEnd must remain unpolluted");
+  assert.equal(({}).loop, undefined, "Object.prototype.loop must remain unpolluted");
+  assert.equal(({}).pollutedFrame, undefined, "Object.prototype.pollutedFrame must remain unpolluted");
+  assert.deepEqual(getUnits(clean).map((u) => u.name), ["idle"]);
+  setOnEnd(clean, "__proto__", "hold");
+  assert.equal(({}).onEnd, undefined);
+});

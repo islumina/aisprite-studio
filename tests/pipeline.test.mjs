@@ -29,8 +29,8 @@ import {
   measureKey,
   TRANSPARENT_ALPHA,
 } from "../webeditor/src/pipeline/chroma.js";
-import { encodeJpeg } from "../webeditor/src/pipeline/jpeg.js";
-import { DEFAULT_FPS, GUTTER_PX } from "../webeditor/src/pipeline/packer.js";
+import { decodeJpeg, encodeJpeg } from "../webeditor/src/pipeline/jpeg.js";
+import { DEFAULT_FPS, GUTTER_PX, packFramesInMemory } from "../webeditor/src/pipeline/packer.js";
 import { decodePng, encodePng } from "../webeditor/src/pipeline/png.js";
 import { _animationReport } from "../webeditor/src/pipeline/qa.js";
 import { COLOUR_MIN_OVERLAP } from "../webeditor/src/pipeline/qa-sequence.js";
@@ -865,4 +865,92 @@ test("pack gate: enforces both overall='pass' and visual_qa.status='pass'", asyn
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
+});
+
+test("security: rejects PNG decompression bombs, oversized PNG/JPEG headers, malformed JPEG segments, and previousAtlas prototype pollution", async () => {
+  // 1. Oversized PNG IHDR header (16384x16384 = 1 GiB RGBA) rejected before decompressing IDAT
+  const validSmallPng = await encodePng(4, 4, new Uint8Array(4 * 4 * 4));
+  const oversizedPng = new Uint8Array(validSmallPng);
+  // Mutate IHDR width & height to 16384x16384 and recompute IHDR CRC so detectImageFormat passes
+  const ihdrView = new DataView(oversizedPng.buffer);
+  ihdrView.setUint32(16, 16384, false);
+  ihdrView.setUint32(20, 16384, false);
+  const crcTable = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    crcTable[n] = c >>> 0;
+  }
+  const crc32Buf = (slice) => {
+    let c = 0xffffffff;
+    for (let i = 0; i < slice.length; i++) c = crcTable[(c ^ slice[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  ihdrView.setUint32(29, crc32Buf(oversizedPng.subarray(12, 29)), false);
+  await assert.rejects(decodePng(oversizedPng), /exceed safety limit/);
+
+  // 2. PNG zlib decompression bomb (declared 4x4, but IDAT expands to 2 MiB of zeros)
+  const bombRaw = new Uint8Array(2 * 1024 * 1024);
+  const cs = new CompressionStream("deflate");
+  const w = cs.writable.getWriter();
+  w.write(bombRaw).then(() => w.close());
+  const compChunks = [];
+  const r = cs.readable.getReader();
+  while (true) {
+    const { value, done } = await r.read();
+    if (done) break;
+    compChunks.push(value);
+  }
+  const compLen = compChunks.reduce((acc, c) => acc + c.byteLength, 0);
+  const compData = new Uint8Array(compLen);
+  let off = 0;
+  for (const c of compChunks) { compData.set(c, off); off += c.byteLength; }
+
+  const ihdrChunk = validSmallPng.subarray(0, 33); // 8 sig + 25 IHDR
+  const idatChunk = new Uint8Array(12 + compData.length);
+  const idatView = new DataView(idatChunk.buffer);
+  idatView.setUint32(0, compData.length, false);
+  idatChunk.set([73, 68, 65, 84], 4); // "IDAT"
+  idatChunk.set(compData, 8);
+  idatView.setUint32(8 + compData.length, crc32Buf(idatChunk.subarray(4, 8 + compData.length)), false);
+  const iendChunk = validSmallPng.subarray(validSmallPng.length - 12);
+  const bombPng = new Uint8Array(ihdrChunk.length + idatChunk.length + iendChunk.length);
+  bombPng.set(ihdrChunk, 0);
+  bombPng.set(idatChunk, ihdrChunk.length);
+  bombPng.set(iendChunk, ihdrChunk.length + idatChunk.length);
+  await assert.rejects(decodePng(bombPng), /decompressed stream exceeds/);
+
+  // 3. Malformed JPEG segment length (segLen = 0) & oversized SOF0 dimensions
+  const badSegJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x00, 0xff, 0xd9]);
+  assert.throws(() => decodeJpeg(badSegJpeg), /Invalid JPEG segment length/);
+  const bigSofJpeg = new Uint8Array([
+    0xff, 0xd8,
+    0xff, 0xc0, 0x00, 0x0b, 0x08, 0x40, 0x00, 0x40, 0x00, 0x01, 0x01, 0x11, 0x00,
+    0xff, 0xd9,
+  ]);
+  assert.throws(() => decodeJpeg(bigSofJpeg), /exceed safety limit/);
+
+  // 4. packer.js previousAtlas prototype pollution resistance
+  const frameRgba = new Uint8Array(32 * 32 * 4);
+  frameRgba[16 * 32 * 4 + 16 * 4 + 3] = 255;
+  const frameBytes = await encodePng(32, 32, frameRgba);
+  const maliciousPrev = JSON.parse('{"__proto__":{"pollutedPacker":true},"constructor":{"bad":1},"customNote":"kept"}');
+  const packed = await packFramesInMemory({
+    assetName: "hero",
+    request: {
+      character: "hero",
+      style: "pixel",
+      frame_size: 32,
+      asset_type: "character",
+      background: "transparent",
+      row_resolution: "1k",
+      animations: [{ action: "idle", direction: "", frames: 1, fps: 8 }],
+    },
+    getFrameInput: () => frameBytes,
+    previousAtlas: maliciousPrev,
+    fresh: false,
+  });
+  assert.equal(({}).pollutedPacker, undefined);
+  assert.equal(Object.getPrototypeOf(packed.atlas), Object.prototype);
+  assert.equal(packed.atlas.customNote, "kept");
 });

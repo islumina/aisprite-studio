@@ -14,11 +14,11 @@ import { setupTimeline } from './timeline.js';
 import { hasShortcutModifier, initKeyboard, isInteractiveTarget } from './keyboard.js';
 import { createStudioHostBridge } from './host-bridge.js';
 import { resolveStudioMode } from './mode.js';
-import { configureAgentHandoff } from './agent-handoff.js?v=0.2.2';
-import { configureBrowserPipeline } from './browser-pipeline.js?v=0.2.2';
+import { configureAgentHandoff } from './agent-handoff.js?v=0.2.3';
+import { configureBrowserPipeline } from './browser-pipeline.js?v=0.2.3';
 import { writeClipboard } from './clipboard.js';
 import { createPosePanels } from './pose-panels.js';
-import { createPromptSource, demoFramePrompt, demoRowPrompt, frameStem, planDemoRow } from './prompts.js?v=0.2.2';
+import { createPromptSource, demoFramePrompt, demoRowPrompt, frameStem, planDemoRow } from './prompts.js?v=0.2.3';
 import { ANCHOR_DRAG_THROTTLE_MS, DEFAULT_ANCHOR, DEFAULT_SOURCE_SIZE, parseAnchorValue } from './constants.js';
 
 // --- Utilities ---
