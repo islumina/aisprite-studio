@@ -694,3 +694,18 @@ test("unitControl sets an explicit initial state (ready for aispritejs 0.7.x int
   assert.match(css, /\.btn\.copied/);
   assert.match(css, /\.slider::-moz-range-thumb/);
 });
+
+test("start() initializes Browser Pipeline before staticMode early return so hosted Playground is interactive", async () => {
+  const editorJs = await readWebeditor("src/editor.js");
+  const startMatch = editorJs.match(/async function start\(\)\s*\{([\s\S]*?)\n\}/);
+  assert.ok(startMatch, "start() exists in editor.js");
+  const body = startMatch[1];
+  const pipelinePos = body.indexOf("setupBrowserPipeline();");
+  const staticBranchPos = body.indexOf("if (staticMode) {\n    setupAgentHandoff();");
+  assert.ok(pipelinePos !== -1 && staticBranchPos !== -1 && pipelinePos < staticBranchPos,
+    "setupBrowserPipeline() must run before the staticMode early-return branch");
+
+  const { sanitiseIdentifier } = await import("../webeditor/src/browser-pipeline.js");
+  assert.equal(sanitiseIdentifier("  walk front!@#  ", "idle"), "walk_front");
+  assert.equal(sanitiseIdentifier("___", "idle"), "idle");
+});

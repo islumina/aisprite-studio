@@ -14,11 +14,11 @@ import { setupTimeline } from './timeline.js';
 import { hasShortcutModifier, initKeyboard, isInteractiveTarget } from './keyboard.js';
 import { createStudioHostBridge } from './host-bridge.js';
 import { resolveStudioMode } from './mode.js';
-import { configureAgentHandoff } from './agent-handoff.js?v=0.2.1';
-import { configureBrowserPipeline } from './browser-pipeline.js?v=0.2.1';
+import { configureAgentHandoff } from './agent-handoff.js?v=0.2.2';
+import { configureBrowserPipeline } from './browser-pipeline.js?v=0.2.2';
 import { writeClipboard } from './clipboard.js';
 import { createPosePanels } from './pose-panels.js';
-import { createPromptSource, demoFramePrompt, demoRowPrompt, frameStem, planDemoRow } from './prompts.js?v=0.2.1';
+import { createPromptSource, demoFramePrompt, demoRowPrompt, frameStem, planDemoRow } from './prompts.js?v=0.2.2';
 import { ANCHOR_DRAG_THROTTLE_MS, DEFAULT_ANCHOR, DEFAULT_SOURCE_SIZE, parseAnchorValue } from './constants.js';
 
 // --- Utilities ---
@@ -163,7 +163,7 @@ function configureStaticUi() {
     els.autoReload.checked = false;
     els.autoReload.closest('label')?.remove();
   }
-  if (els.jsonHint) els.jsonHint.textContent = 'Edits reflect live in this read-only demo. Use Export JSON to keep them.';
+  if (els.jsonHint) els.jsonHint.textContent = 'Edits reflect live in-browser. Use Export JSON (and Browser Pipeline WebP/PNG) to keep them.';
 }
 
 const assetTypeLabel = (assetType) => ({ object: 'Object / Icon', effect: 'Effect' })[assetType] ?? 'Character';
@@ -223,12 +223,14 @@ async function start() {
     return runtime.frameIndex;
   });
 
+  setupBrowserPipeline();
+
   if (staticMode) {
     setupAgentHandoff();
     const m = generateMockSheet();
     els.characterSelect.innerHTML = '<option value="demo">Procedural demo</option>';
     els.characterSelect.disabled = true;
-    await loadAtlas(m.atlas, m.imageUrl, 'Hosted read-only demo', 'demo');
+    await loadAtlas(m.atlas, m.imageUrl, 'Hosted demo', 'demo');
     await hostBridge?.ready(studioContext());
     bridgeReady = true;
     return;
@@ -265,7 +267,6 @@ async function start() {
   }
 
   const charName = els.characterSelect?.value || 'reimu';
-  setupBrowserPipeline();
   try {
     await loadAsset(charName);
   } catch (e) {

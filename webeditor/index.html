@@ -24,9 +24,9 @@
   </script>
   <!-- After the import map: start fetching the largest dependency and the entry in parallel. -->
   <link rel="modulepreload" href="./vendor/pixi.min.mjs">
-  <link rel="modulepreload" href="./src/editor.js?v=0.2.1">
+  <link rel="modulepreload" href="./src/editor.js?v=0.2.2">
 
-  <link rel="stylesheet" href="./style.css?v=0.2.1">
+  <link rel="stylesheet" href="./style.css?v=0.2.2">
 </head>
 <body>
   <!-- Lucide 0.468.0 icons in use (ISC licence: vendor/lucide-license.txt). Reference with <use href="#icon-name">. -->
@@ -327,6 +327,6 @@
   </div>
 
   <!-- onerror fires when a module in the graph (e.g. vendor/pixi.min.mjs) fails to load, before editor.js can run. -->
-  <script type="module" src="./src/editor.js?v=0.2.1" onerror="document.getElementById('boot-error').hidden = false; document.getElementById('source-badge').textContent = 'Failed to load';"></script>
+  <script type="module" src="./src/editor.js?v=0.2.2" onerror="document.getElementById('boot-error').hidden = false; document.getElementById('source-badge').textContent = 'Failed to load';"></script>
 </body>
 </html>
