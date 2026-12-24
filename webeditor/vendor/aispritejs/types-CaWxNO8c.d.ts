@@ -59,9 +59,9 @@ interface StateDef {
     /**
      * Optional state to auto-transition to when a **non-looping** clip ends —
      * the visual equivalent of "attack → return to idle". Fires `onComplete`
-     * first, then switches (firing `onStateChange`). Must reference a declared
-     * state, and requires `loop` to be `false` (combining it with `loop:true` is
-     * rejected at load, since the clip would never end).
+     * first, then enters the target unless the animator was disposed. A different
+     * target fires `onStateChange`. A self-target restarts the clip. Must reference
+     * a declared state and requires a non-looping clip.
      */
     readonly onEnd?: string;
 }

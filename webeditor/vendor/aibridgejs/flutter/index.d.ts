@@ -24,7 +24,7 @@ interface FlutterAdapter extends BridgeAdapter {
  *
  * Pure-web safety: `requires native shell` — needs `host.flutter_inappwebview.callHandler`.
  *
- * See [STABILITY.md](../STABILITY.md) for the full per-subpath safety table.
+ * See the [stability contract](https://github.com/islumina/aibridgejs/blob/main/STABILITY.md).
  */
 declare function createFlutterAdapter(host: FlutterHost, options?: FlutterAdapterOptions): FlutterAdapter;
 
