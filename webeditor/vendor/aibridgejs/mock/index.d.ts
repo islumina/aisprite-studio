@@ -9,7 +9,7 @@ interface MockAdapter extends BridgeAdapter {
  *
  * Pure-web safety: `dev only` — in-memory loopback; not for production traffic.
  *
- * See [STABILITY.md](../STABILITY.md) for the full per-subpath safety table.
+ * See the [stability contract](https://github.com/islumina/aibridgejs/blob/main/STABILITY.md).
  */
 declare function createMockAdapter(): MockAdapter;
 
