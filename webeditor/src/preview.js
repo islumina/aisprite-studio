@@ -19,6 +19,7 @@ let sprite = null;
 let crosshairEl = null;
 let currentPb = null;
 let restAnchorY = null; // anchor of the sheet's first clip; places the subject in mid-canvas
+let _loadSeq = 0; // the newest loadSheet() call wins
 let _sheet = null; // current parsed Spritesheet instance
 let _sheetTexture = null; // the whole sheet image, for export
 let _sheetBitmap = null; // ImageBitmap behind _sheetTexture; closed when the sheet is replaced
@@ -269,23 +270,37 @@ export async function loadSheet(imageUrl, atlasData) {
   const bustUrl = /^(data:|blob:)/.test(imageUrl)
     ? imageUrl
     : imageUrl + (imageUrl.includes('?') ? '&' : '?') + `_t=${Date.now()}`;
-  const bitmap = await loadBitmap(bustUrl); // before releasing anything, so a failed fetch keeps the old sheet
+  const seq = ++_loadSeq;
+  // Fetch and parse before releasing anything, so a sheet that fails to load keeps the old one.
+  const bitmap = await loadBitmap(bustUrl);
   const detection = detectImageKey(bitmap);
+  const texture = bitmapTexture(bitmap);
+  const sheet = new PIXI.Spritesheet({ texture, data: sheetAtlasData(atlasData) });
+  const discard = () => {
+    sheet.destroy(true);
+    bitmap.close();
+  };
+  try {
+    await sheet.parse();
+  } catch (error) {
+    discard();
+    throw error;
+  }
+  if (seq !== _loadSeq) { // a newer load started meanwhile
+    discard();
+    return null;
+  }
 
   // Detach the old textures before destroying them.
   if (sprite) sprite.textures = [PIXI.Texture.EMPTY];
   if (prevSprite) prevSprite.texture = PIXI.Texture.EMPTY;
   if (nextSprite) nextSprite.texture = PIXI.Texture.EMPTY;
   _sheet?.destroy(true); // also destroys the base texture and its source
-  _sheet = null;
-  _sheetTexture = null;
   _sheetBitmap?.close();
+  _sheet = sheet;
+  _sheetTexture = texture;
   _sheetBitmap = bitmap;
   restAnchorY = null;
-
-  _sheetTexture = bitmapTexture(bitmap);
-  _sheet = new PIXI.Spritesheet({ texture: _sheetTexture, data: sheetAtlasData(atlasData) });
-  await _sheet.parse();
   _sheetKey = detection;
   applyChroma();
   return detection;

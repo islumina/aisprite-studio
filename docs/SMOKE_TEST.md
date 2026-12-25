@@ -60,6 +60,9 @@ npm run serve &
 - [ ] Export JSON → 下載 `.json` 檔
 - [ ] Export keyed PNG → 依邊框色去背；已有 alpha 的合圖原樣輸出
 - [ ] Save to local disk → 顯示 `✓ Saved to disk`
+- [ ] 匯入 PNG 後按 Save → 拒絕並提示改用 Export，`assets/` 不變
+- [ ] 有未存檔的修改時，切換角色或關閉分頁 → 先詢問
+- [ ] 有未存檔的修改時，用別的程式改 `atlas.json` → badge 顯示 `atlas.json changed on disk`，按 Save 先詢問是否覆蓋
 
 ### 9. Console 與網路
 - [ ] 沒有 JS runtime error

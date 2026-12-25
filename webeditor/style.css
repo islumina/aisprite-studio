@@ -106,6 +106,9 @@ kbd {
 .frame-bar { padding-top: 12px; user-select: none; }
 .frame-bar-controls, #unit-list, .transport { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .transport { margin-left: auto; }
+/* Two rows of states, then scroll: the preview keeps its height. */
+#unit-list { min-width: 0; max-width: 100%; max-height: 88px; overflow-y: auto; scrollbar-width: thin; }
+#unit-list .btn { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 40px; }
 .transport button { width: 40px; padding: 0; }
 .frame-label { min-width: 52px; text-align: right; font: 13px var(--mono); color: var(--soft); }
 .frame-label strong { color: var(--text); font-weight: 600; }
@@ -153,8 +156,12 @@ kbd {
   #tools { flex: 1; width: 100%; padding: 0 16px 16px; }
 }
 @media (max-width: 480px) {
+  header { flex-wrap: wrap; gap: 8px; }
+  .meta { order: 1; width: 100%; }
   .btn, .frame-bar-controls button { padding: 0 12px; min-height: 44px; }
   .transport { margin-left: 0; }
+  #unit-list { max-height: 96px; }
+  #unit-list .btn { line-height: 44px; }
   .transport button { width: 44px; }
   .popover { inset: 60px 16px auto; width: auto; }
 }

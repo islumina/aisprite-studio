@@ -46,6 +46,11 @@ function unitControl(atlas) {
   return { inputs: {}, states, transitions: [], ...(units[0] ? { initial: units[0].name } : {}) };
 }
 
+/** The atlas as a game loads it with aispritejs: one without a control block gets the states the preview plays. */
+export function exportableAtlas(atlas) {
+  return hasControlBlock(atlas) ? atlas : { ...atlas, ...unitControl(atlas) };
+}
+
 /**
  * The aispritejs graph the preview plays. Throws InvalidAtlasError /
  * InvalidGraphError (with the library's message) for a malformed control block,
