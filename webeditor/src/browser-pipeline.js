@@ -285,6 +285,7 @@ export function configureBrowserPipeline({
     dropZone.addEventListener("drop", (e) => {
       stop(e);
       dropZone.classList.remove("drag-over");
+      document.getElementById("import-panel")?.togglePopover(true); // shows progress and the QA result
       handleFiles(e.dataTransfer?.files);
     });
   }

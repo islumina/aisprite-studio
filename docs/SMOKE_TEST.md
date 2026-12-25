@@ -83,7 +83,7 @@ curl -s -o /dev/null -w "%{http_code}\n" -X POST -H "Content-Type: application/j
 ```
 
 ### 11. 窄螢幕
-- [ ] 375 px 寬時進入 viewer 模式，沒有水平捲動
+- [ ] 375 px 寬時 Tools 在預覽下方展開，沒有水平捲動
 
 ## 清理
 

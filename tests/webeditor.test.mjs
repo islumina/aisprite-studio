@@ -248,6 +248,15 @@ test("a trigger plays once and returns, even with the preview lock on", () => {
   assert.deepEqual(pinned.states, ["hit", "idle"]);
   pinned.runtime.dispose();
 
+  // Lock on, run picked while speed is 0: it stays until the keyboard drives the graph.
+  const running = recordRuntime(atlas, { initialState: "run", loopState: "run" });
+  play(running.runtime, 2000);
+  assert.deepEqual(running.states, ["run"]);
+  running.runtime.send("MOVE_RIGHT");
+  running.runtime.send("STOP");
+  assert.deepEqual(running.states, ["run", "idle"]);
+  running.runtime.dispose();
+
   // Lock off: the picked one-shot follows its onEnd.
   const unlocked = recordRuntime(atlas, { initialState: "hit" });
   play(unlocked.runtime, 2000);

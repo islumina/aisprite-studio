@@ -31,9 +31,9 @@ function debounce(fn, ms) {
 const $ = (id) => document.getElementById(id);
 const els = {
   canvas: $('canvas-container'), crosshair: $('crosshair'), json: $('json-editor'),
-  unitSelect: $('unit-select'), viewerUnitSelect: $('viewer-unit-select'), srStatus: $('sr-status'),
+  unitList: $('unit-list'), tools: $('tools'), btnTools: $('btn-tools'), srStatus: $('sr-status'),
   bootError: $('boot-error'), jsonHint: $('json-hint'),
-  sourceBadge: $('source-badge'), typeBadge: $('assettype-badge'), stateBadge: $('current-state-badge'),
+  sourceBadge: $('source-badge'), typeBadge: $('assettype-badge'),
   speed: $('speed-slider'), durationVal: $('duration-val'),
   endLoop: $('end-loop'), endHold: $('end-hold'), endReturn: $('end-return'), endTarget: $('end-return-target'),
   pivot: $('show-pivot'), apply: $('btn-apply'), exportBtn: $('btn-export'), reload: $('btn-reload'),
@@ -163,7 +163,7 @@ function configureStaticUi() {
     els.autoReload.checked = false;
     els.autoReload.closest('label')?.remove();
   }
-  if (els.jsonHint) els.jsonHint.textContent = 'Edits reflect live in-browser. Use Export JSON (and Browser Pipeline WebP/PNG) to keep them.';
+  if (els.jsonHint) els.jsonHint.textContent = 'Edits show live. Export to keep them.';
 }
 
 const assetTypeLabel = (assetType) => ({ object: 'Object / Icon', effect: 'Effect' })[assetType] ?? 'Character';
@@ -338,7 +338,7 @@ async function activeFrameTask() {
       asset: currentChar,
       frame,
       prompt: demoFramePrompt(pb.animation, curFrameIdx, curFrameTotal, frameSize(), frame),
-      note: 'This hosted task is illustrative. Use Browser Pipeline below or the local MCP server for validated submission.',
+      note: 'This hosted task is illustrative. Use Import or the local MCP server for validated submission.',
     };
   }
   const task = await prompts.fetchTask('frame-task', { char: currentChar, frame });
@@ -367,7 +367,7 @@ async function activeRowTask() {
       upscale,
       warning,
       prompt: demoRowPrompt(pb.animation, pb.frames, size),
-      note: 'Download the Guide PNG and cut/QA/pack the generated 4K row directly in Browser Pipeline below, or use the local MCP server.',
+      note: 'Download the Guide PNG and cut/QA/pack the generated 4K row with Import, or use the local MCP server.',
     };
   }
   const task = await prompts.materializeRowTask(currentChar, pb.animation);
@@ -415,7 +415,7 @@ async function loadAtlas(atlasObj, imageUrl, badge, charName = currentChar) {
 
   jsonDirty = false; // fresh load — in sync with disk
   writeJson();
-  renderUnitSelect();
+  renderUnitList();
 
   pinnedUnit = initialUnit(atlas);
   restartRuntime(pinnedUnit);
@@ -438,7 +438,7 @@ function restartRuntime(startState) {
 function reflectControls({ move = null, trigger = null } = {}) {
   if (!els.wasdCard) return;
   els.wasdCard.style.display = move || trigger ? '' : 'none';
-  if (els.wasdKeys) els.wasdKeys.style.display = move ? 'grid' : 'none'; // inline display:grid beats [hidden]
+  if (els.wasdKeys) els.wasdKeys.style.display = move ? '' : 'none';
   if (els.spaceKeyRow) els.spaceKeyRow.style.display = trigger ? '' : 'none';
   if (els.wasdHint) {
     els.wasdHint.textContent = [move && `WASD = ${move}`, trigger && `Space = ${trigger}`].filter(Boolean).join(' · ');
@@ -521,34 +521,32 @@ function seekUnit(name) {
 }
 
 // --- UI rendering ---
-// The sidebar picker and the viewer-mode picker (narrow screens) show the same list.
-const unitSelects = [els.unitSelect, els.viewerUnitSelect].filter(Boolean);
-
-function renderUnitSelect() {
-  for (const select of unitSelects) {
-    select.innerHTML = '';
-    for (const u of getUnits(atlas)) {
-      const opt = document.createElement('option');
-      opt.value = u.name;
-      opt.textContent = u.name;
-      if (u.name === currentUnit) opt.selected = true;
-      select.appendChild(opt);
-    }
-  }
+function renderUnitList() {
+  els.unitList.replaceChildren(...getUnits(atlas).map(({ name }) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'btn';
+    chip.textContent = name;
+    chip.addEventListener('click', (e) => {
+      seekUnit(name);
+      if (e.detail) chip.blur(); // after a pointer click, WASD and Space drive the graph again
+    });
+    return chip;
+  }));
 }
 
-for (const select of unitSelects) {
-  select.addEventListener('change', () => {
-    const name = select.value;
-    if (!name) return;
-    seekUnit(name);
-  });
-}
+els.btnTools.addEventListener('click', () => {
+  els.tools.hidden = !els.tools.hidden;
+  els.btnTools.setAttribute('aria-expanded', String(!els.tools.hidden));
+});
 
 function reflectUnitUI(name, pb) {
-  if (els.stateBadge.textContent !== name) announce(`State: ${name}`);
-  els.stateBadge.textContent = name;
-  for (const select of unitSelects) select.value = name;
+  for (const chip of els.unitList.children) {
+    const on = chip.textContent === name;
+    if (on && chip.getAttribute('aria-pressed') !== 'true') announce(`State: ${name}`);
+    chip.setAttribute('aria-pressed', String(on));
+    chip.classList.toggle('active', on);
+  }
   const others = getUnits(atlas).map((u) => u.name).filter((n) => n !== name);
   const validReturn = pb.onEnd !== 'loop' && pb.onEnd !== 'hold' && others.includes(pb.onEnd);
   const effectiveOnEnd = pb.onEnd === 'loop' || pb.onEnd === 'hold'
@@ -683,7 +681,7 @@ async function applyJsonText(rewrite) {
   if (pinnedUnit && !getUnits(parsed).some((u) => u.name === pinnedUnit)) {
     pinnedUnit = initialUnit(parsed);
   }
-  renderUnitSelect();
+  renderUnitList();
   els.typeBadge.textContent = assetTypeLabel(atlas.assetType);
   restartRuntime(currentUnit);
   if (rewrite) {

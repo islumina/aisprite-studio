@@ -30,7 +30,9 @@ export function setupTimeline(els, getAtlas, getCurFrameIdx, setPlayStatePause, 
         const numBtn = document.createElement('button');
         numBtn.type = 'button';
         numBtn.className = 'timeline-frame-num';
-        numBtn.textContent = `#${idx}`;
+        const thumb = document.createElement('canvas');
+        preview.drawFrame(thumb, atlas?.frames?.[fk]?.frame);
+        numBtn.append(thumb);
         numBtn.setAttribute('aria-label', `Frame #${idx}`);
         if (idx === curFrameIdx) numBtn.setAttribute('aria-current', 'true');
 
@@ -52,7 +54,7 @@ export function setupTimeline(els, getAtlas, getCurFrameIdx, setPlayStatePause, 
           setPlayStatePause();
         });
 
-        // Realtime duration tuning (playback ms, scaled by state.speed like the sidebar slider)
+        // Realtime duration tuning (playback ms, scaled by state.speed like the Tools slider)
         durInput.addEventListener('change', () => {
           const parsed = parseFloat(durInput.value);
           const ms = Number.isFinite(parsed) && parsed > 0 ? Math.max(1, Math.round(parsed)) : DEFAULT_FRAME_DURATION_MS;
