@@ -7,7 +7,8 @@
 // and reload the spritesheet after an image agent regenerates it.
 import { bus, EV } from './bus.js';
 import { normaliseAtlas, getUnits, inferOnEnd, initialUnit, resolvePlayback, setOnEnd, setDuration, setAnchor, setAnchorAll, summariseFrameDurations } from './atlas-model.js';
-import { createPreviewRuntime, validateAtlas } from './runtime.js';
+import { createEditSession } from './edit-session.js';
+import { createPreviewRuntime, exportableAtlas, validateAtlas } from './runtime.js';
 import { generateMockSheet } from './mock.js';
 import * as preview from './preview.js';
 import { setupTimeline } from './timeline.js';
@@ -31,9 +32,9 @@ function debounce(fn, ms) {
 const $ = (id) => document.getElementById(id);
 const els = {
   canvas: $('canvas-container'), crosshair: $('crosshair'), json: $('json-editor'),
-  unitSelect: $('unit-select'), viewerUnitSelect: $('viewer-unit-select'), srStatus: $('sr-status'),
+  unitList: $('unit-list'), tools: $('tools'), btnTools: $('btn-tools'), srStatus: $('sr-status'),
   bootError: $('boot-error'), jsonHint: $('json-hint'),
-  sourceBadge: $('source-badge'), typeBadge: $('assettype-badge'), stateBadge: $('current-state-badge'),
+  sourceBadge: $('source-badge'), typeBadge: $('assettype-badge'),
   speed: $('speed-slider'), durationVal: $('duration-val'),
   endLoop: $('end-loop'), endHold: $('end-hold'), endReturn: $('end-return'), endTarget: $('end-return-target'),
   pivot: $('show-pivot'), apply: $('btn-apply'), exportBtn: $('btn-export'), reload: $('btn-reload'),
@@ -99,17 +100,20 @@ function announce(message) {
 
 // --- State ---
 let atlas = null;
-let baseImageUrl = null; // sheet url without cache-bust, for reload
 let runtime = null; // runtime.js preview runtime (the playback clock), or null when nothing plays
 let pinnedUnit = null; // the state the preview lock keeps looping: the one picked, or the start state
 let currentUnit = null;
 let currentChar = null; // current character folder name
 let currentPb = null; // current active playback config
 let reloadCount = 0;
-let jsonDirty = false; // in-memory atlas diverges from disk (tuning/edits) → auto-reload keeps it
+const session = createEditSession(); // unsaved edits, and whether the atlas may be saved over assets/
+const hasUnsavedWork = () => session.unsaved(JSON.stringify(atlas));
+const confirmDiscard = () => !hasUnsavedWork() || window.confirm(`Discard unsaved changes to ${currentChar}?`);
 let lastSheetMtime = 0; // for auto-reload polling
 let lastAtlasMtime = 0;
+let triedAtlasMtime = 0; // a changed atlas.json that does not load is tried once, not on every poll
 let pollInFlight = false;
+const CHANGED_ON_DISK = 'atlas.json changed on disk';
 let assetLoadSeq = 0;
 let animPromptSeq = 0;
 let framePromptSeq = 0;
@@ -163,7 +167,7 @@ function configureStaticUi() {
     els.autoReload.checked = false;
     els.autoReload.closest('label')?.remove();
   }
-  if (els.jsonHint) els.jsonHint.textContent = 'Edits reflect live in-browser. Use Export JSON (and Browser Pipeline WebP/PNG) to keep them.';
+  if (els.jsonHint) els.jsonHint.textContent = 'Edits show live. Export to keep them.';
 }
 
 const assetTypeLabel = (assetType) => ({ object: 'Object / Icon', effect: 'Effect' })[assetType] ?? 'Character';
@@ -230,7 +234,7 @@ async function start() {
     const m = generateMockSheet();
     els.characterSelect.innerHTML = '<option value="demo">Procedural demo</option>';
     els.characterSelect.disabled = true;
-    await loadAtlas(m.atlas, m.imageUrl, 'Hosted demo', 'demo');
+    await loadAtlas(m.atlas, m.imageUrl, 'Hosted demo', 'demo', 'demo');
     await hostBridge?.ready(studioContext());
     bridgeReady = true;
     return;
@@ -272,14 +276,17 @@ async function start() {
   } catch (e) {
     console.warn('Falling back to procedural mock:', e);
     const m = generateMockSheet();
-    await loadAtlas(m.atlas, m.imageUrl, 'Mock Mode');
+    await loadAtlas(m.atlas, m.imageUrl, `assets/${charName} did not load, showing the demo`, charName, 'demo');
+    els.sourceBadge.title = String(e?.message ?? e);
   }
+  startPolling();
   setupAgentHandoff();
   await hostBridge?.ready(studioContext());
   bridgeReady = true;
 }
 
 let browserPipeline = null;
+let exportedSheet = null; // file name of the last packed sheet download; the exported atlas.json points to it
 function setupBrowserPipeline() {
   browserPipeline = configureBrowserPipeline({
     getActiveContext: () => ({
@@ -288,20 +295,24 @@ function setupBrowserPipeline() {
       assetType: atlas?.assetType,
     }),
     onPackedAtlas: async ({ atlas: nextAtlas, imageUrl, badge, assetName }) => {
-      await loadAtlas(nextAtlas, imageUrl, badge, assetName);
-      jsonDirty = true;
+      if (session.origin === 'disk' && !confirmDiscard()) return false;
+      if (!await loadAtlas(nextAtlas, imageUrl, badge, assetName, 'import')) return false;
+      session.edit(); // an import exists only on this page until it is exported
       publishStudioContext();
+      return true;
     },
+    onSheetExport: (name) => { exportedSheet = name; },
     flashLabel,
     announce,
   });
 }
 
 // --- Asset loading (served assets/<name>) ---
+const assetOption = (charName) => Array.from(els.characterSelect?.options ?? []).find((option) => option.value === charName);
+const assetPrefix = (charName) => assetOption(charName)?.dataset.prefix || '';
 /** Directory holding an asset's atlas.json: assets/<name>, or the prefix /api/assets reported (e.g. output). */
 function assetBase(charName) {
-  const option = Array.from(els.characterSelect?.options ?? []).find((candidate) => candidate.value === charName);
-  const prefix = option?.dataset.prefix || '';
+  const prefix = assetPrefix(charName);
   return prefix ? `assets/${charName}/${prefix}` : `assets/${charName}`;
 }
 
@@ -314,17 +325,26 @@ async function fetchAssetAtlas(charName) {
   return { atlasData, imageUrl: `${base}/${atlasData.meta?.image || `${charName}.png`}` };
 }
 
+/**
+ * Load an asset's atlas and sheet from disk. File times are read first, so a write that
+ * lands in between still counts as a change. `isStale` drops the result before it is shown.
+ */
+async function loadFromDisk(charName, badge, isStale = () => false) {
+  const seen = await fetchFileTimes(charName);
+  const { atlasData, imageUrl } = await fetchAssetAtlas(charName);
+  if (isStale() || !await loadAtlas(atlasData, imageUrl, badge, charName)) return false;
+  lastSheetMtime = seen.sheetMtime;
+  lastAtlasMtime = seen.atlasMtime;
+  return true;
+}
+
 /** Load a served asset and refresh every panel that depends on it. */
 async function loadAsset(charName) {
   const seq = ++assetLoadSeq;
-  const { atlasData, imageUrl } = await fetchAssetAtlas(charName);
-  if (seq !== assetLoadSeq) return;
-  await loadAtlas(atlasData, imageUrl, `assets/${charName} Loaded`, charName);
-  if (seq !== assetLoadSeq) return;
-  const opt = Array.from(els.characterSelect?.options ?? []).find((candidate) => candidate.value === charName);
-  posePanels?.showReferencePose(charName, opt?.dataset.input === '1');
+  const isStale = () => seq !== assetLoadSeq;
+  if (!await loadFromDisk(charName, `assets/${charName} Loaded`, isStale) || isStale()) return;
+  posePanels?.showReferencePose(charName, assetOption(charName)?.dataset.input === '1');
   posePanels?.showTpose(charName);
-  await afterCharLoaded(charName);
 }
 
 /** The active frame's generation task for the Agent Handoff card, or why there is none. */
@@ -338,7 +358,7 @@ async function activeFrameTask() {
       asset: currentChar,
       frame,
       prompt: demoFramePrompt(pb.animation, curFrameIdx, curFrameTotal, frameSize(), frame),
-      note: 'This hosted task is illustrative. Use Browser Pipeline below or the local MCP server for validated submission.',
+      note: 'This hosted task is illustrative. Use Import or the local MCP server for validated submission.',
     };
   }
   const task = await prompts.fetchTask('frame-task', { char: currentChar, frame });
@@ -367,7 +387,7 @@ async function activeRowTask() {
       upscale,
       warning,
       prompt: demoRowPrompt(pb.animation, pb.frames, size),
-      note: 'Download the Guide PNG and cut/QA/pack the generated 4K row directly in Browser Pipeline below, or use the local MCP server.',
+      note: 'Download the Guide PNG and cut/QA/pack the generated 4K row with Import, or use the local MCP server.',
     };
   }
   const task = await prompts.materializeRowTask(currentChar, pb.animation);
@@ -383,9 +403,11 @@ function setupAgentHandoff() {
   configureAgentHandoff({ staticMode, flashLabel, activeFrameTask, activeRowTask });
 }
 
-/** Load a sheet image into the preview and show which chroma key it got. */
+/** Load a sheet image into the preview and show which chroma key it got. False when a newer load replaced it. */
 async function loadSheetImage(imageUrl, atlasData) {
-  reflectChromaKey(await preview.loadSheet(imageUrl, atlasData));
+  const detection = await preview.loadSheet(imageUrl, atlasData);
+  if (detection) reflectChromaKey(detection);
+  return Boolean(detection);
 }
 
 function reflectChromaKey(detection) {
@@ -399,26 +421,33 @@ function reflectChromaKey(detection) {
         : 'No flat background colour found, so the sheet is not keyed.';
 }
 
-/** Load an atlas object + its sheet image, then render every panel. */
-async function loadAtlas(atlasObj, imageUrl, badge, charName = currentChar) {
+/**
+ * Load an atlas object + its sheet image, then render every panel. False when a newer load replaced it.
+ * @param {import('./edit-session.js').AtlasOrigin} [origin]
+ */
+async function loadAtlas(atlasObj, imageUrl, badge, charName, origin = 'disk') {
   const next = normaliseAtlas(atlasObj);
   validateAtlas(next); // before touching the preview, so a bad atlas leaves the current one playing
+  // Before anything else changes, so a sheet that fails to load leaves the current atlas in place.
+  if (!await loadSheetImage(imageUrl, atlasObj)) return false;
   atlas = next;
   currentChar = charName; // before the first playState, which loads this asset's prompts
-  baseImageUrl = imageUrl;
-  // Use PixiJS Spritesheet for correct trim/anchor handling
-  await loadSheetImage(imageUrl, atlasObj);
+  exportedSheet = null;
+  session.open(origin);
+  if (assetOption(charName)) els.characterSelect.value = charName; // the select always names the atlas on screen
+  $('bp-export-row').hidden = origin !== 'import';
 
   els.sourceBadge.textContent = badge;
+  els.sourceBadge.title = '';
   els.sourceBadge.classList.add('active');
   els.typeBadge.textContent = assetTypeLabel(atlas.assetType);
 
-  jsonDirty = false; // fresh load — in sync with disk
   writeJson();
-  renderUnitSelect();
+  renderUnitList();
 
   pinnedUnit = initialUnit(atlas);
   restartRuntime(pinnedUnit);
+  return true;
 }
 
 /** (Re)start the preview runtime in `startState`; the pinned unit loops while the lock is on. */
@@ -438,7 +467,7 @@ function restartRuntime(startState) {
 function reflectControls({ move = null, trigger = null } = {}) {
   if (!els.wasdCard) return;
   els.wasdCard.style.display = move || trigger ? '' : 'none';
-  if (els.wasdKeys) els.wasdKeys.style.display = move ? 'grid' : 'none'; // inline display:grid beats [hidden]
+  if (els.wasdKeys) els.wasdKeys.style.display = move ? '' : 'none';
   if (els.spaceKeyRow) els.spaceKeyRow.style.display = trigger ? '' : 'none';
   if (els.wasdHint) {
     els.wasdHint.textContent = [move && `WASD = ${move}`, trigger && `Space = ${trigger}`].filter(Boolean).join(' · ');
@@ -521,34 +550,36 @@ function seekUnit(name) {
 }
 
 // --- UI rendering ---
-// The sidebar picker and the viewer-mode picker (narrow screens) show the same list.
-const unitSelects = [els.unitSelect, els.viewerUnitSelect].filter(Boolean);
-
-function renderUnitSelect() {
-  for (const select of unitSelects) {
-    select.innerHTML = '';
-    for (const u of getUnits(atlas)) {
-      const opt = document.createElement('option');
-      opt.value = u.name;
-      opt.textContent = u.name;
-      if (u.name === currentUnit) opt.selected = true;
-      select.appendChild(opt);
-    }
-  }
+function renderUnitList() {
+  els.unitList.replaceChildren(...getUnits(atlas).map(({ name }) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'btn';
+    chip.textContent = name;
+    chip.title = name;
+    chip.addEventListener('click', () => seekUnit(name));
+    return chip;
+  }));
 }
 
-for (const select of unitSelects) {
-  select.addEventListener('change', () => {
-    const name = select.value;
-    if (!name) return;
-    seekUnit(name);
-  });
-}
+// After a pointer click, hand the keyboard back to the graph: WASD and Space work without a click on the stage.
+document.addEventListener('click', (e) => {
+  if (e.detail) e.target.closest?.('button, input[type="checkbox"]')?.blur();
+});
+
+els.btnTools.addEventListener('click', (e) => {
+  els.tools.hidden = !els.tools.hidden;
+  els.btnTools.setAttribute('aria-expanded', String(!els.tools.hidden));
+  if (!els.tools.hidden && !e.detail) els.tools.querySelector('summary').focus(); // opened from the keyboard
+});
 
 function reflectUnitUI(name, pb) {
-  if (els.stateBadge.textContent !== name) announce(`State: ${name}`);
-  els.stateBadge.textContent = name;
-  for (const select of unitSelects) select.value = name;
+  for (const chip of els.unitList.children) {
+    const on = chip.textContent === name;
+    if (on && chip.getAttribute('aria-pressed') !== 'true') announce(`State: ${name}`);
+    chip.setAttribute('aria-pressed', String(on));
+    chip.classList.toggle('active', on);
+  }
   const others = getUnits(atlas).map((u) => u.name).filter((n) => n !== name);
   const validReturn = pb.onEnd !== 'loop' && pb.onEnd !== 'hold' && others.includes(pb.onEnd);
   const effectiveOnEnd = pb.onEnd === 'loop' || pb.onEnd === 'hold'
@@ -678,12 +709,12 @@ async function applyJsonText(rewrite) {
   }
   els.json.classList.remove('json-invalid');
   els.json.removeAttribute('aria-invalid');
-  jsonDirty = true; // user-edited atlas; auto-reload must not clobber it
+  session.edit(); // auto-reload must not clobber it
   atlas = parsed;
   if (pinnedUnit && !getUnits(parsed).some((u) => u.name === pinnedUnit)) {
     pinnedUnit = initialUnit(parsed);
   }
-  renderUnitSelect();
+  renderUnitList();
   els.typeBadge.textContent = assetTypeLabel(atlas.assetType);
   restartRuntime(currentUnit);
   if (rewrite) {
@@ -693,13 +724,16 @@ async function applyJsonText(rewrite) {
 }
 
 els.exportBtn.onclick = () => {
-  const blob = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(atlas, null, 2));
+  const forGame = exportableAtlas(atlas);
+  const blob = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(
+    exportedSheet ? { ...forGame, meta: { ...forGame.meta, image: exportedSheet } } : forGame, null, 2));
   const a = document.createElement('a');
   a.href = blob;
   a.download = 'atlas.json';
   document.body.appendChild(a);
   a.click();
   a.remove();
+  if (session.origin !== 'import' || exportedSheet) session.exported(JSON.stringify(atlas)); // an import also needs its sheet
 };
 
 // --- Chroma key (GPU filter: settings only update uniforms, nothing reloads) ---
@@ -732,29 +766,16 @@ els.btnExportSheet?.addEventListener('click', () => {
   }, 'image/png');
 });
 
-// Reload the sheet image (and atlas.json when clean) from disk after regeneration.
+// Reload from disk after regeneration. Edits to a character on disk are kept and only the sheet is swapped.
 els.reload.onclick = async () => {
-  if (!baseImageUrl && !currentChar) return;
+  if (staticMode || !currentChar) return;
+  const keepJson = session.dirty && session.origin === 'disk';
+  if (!keepJson && !confirmDiscard()) return;
   els.reload.classList.add('busy');
   try {
-    if (!staticMode && currentChar) {
-      if (!jsonDirty) {
-        const { atlasData, imageUrl } = await fetchAssetAtlas(currentChar);
-        await loadAtlas(atlasData, imageUrl, `Reloaded ×${++reloadCount}`, currentChar);
-      } else {
-        const sheetUrl = `${assetBase(currentChar)}/${atlas.meta?.image || `${currentChar}.png`}`;
-        baseImageUrl = sheetUrl;
-        await loadSheetImage(sheetUrl, atlas);
-        if (currentUnit) playState(currentUnit);
-        els.sourceBadge.textContent = `Reloaded ×${++reloadCount} (JSON kept)`;
-      }
-      posePanels?.showTpose(currentChar);
-      await seedMtime(currentChar);
-    } else if (baseImageUrl) {
-      await loadSheetImage(baseImageUrl, atlas);
-      if (currentUnit) playState(currentUnit);
-      els.sourceBadge.textContent = `Reloaded ×${++reloadCount}`;
-    }
+    if (keepJson) await swapSheet(`Reloaded ×${++reloadCount} (JSON kept)`);
+    else await loadFromDisk(currentChar, `Reloaded ×${++reloadCount}`);
+    posePanels?.showTpose(currentChar);
     publishStudioContext();
   } catch (err) {
     console.warn('Reload assets failed:', err);
@@ -763,6 +784,20 @@ els.reload.onclick = async () => {
     els.reload.classList.remove('busy');
   }
 };
+
+/** Show the sheet that is on disk now under the edited atlas. */
+async function swapSheet(badge) {
+  const seen = await fetchFileTimes(currentChar);
+  if (!await loadSheetImage(`${assetBase(currentChar)}/${atlas.meta?.image || `${currentChar}.png`}`, atlas)) return;
+  lastSheetMtime = seen.sheetMtime;
+  if (currentUnit) playState(currentUnit);
+  els.sourceBadge.textContent = badge;
+}
+
+// Leaving the page drops edits that were neither saved nor exported.
+window.addEventListener('beforeunload', (e) => {
+  if (hasUnsavedWork()) e.preventDefault();
+});
 
 // --- Bus: model changes reflect everywhere ---
 // The animator compiles frame times when it is built, so timing edits restart it.
@@ -778,7 +813,7 @@ const restartAfterTimingEdit = debounce(() => {
 }, 150);
 
 bus.on(EV.ATLAS_CHANGED, ({ reason }) => {
-  jsonDirty = true; // tuning diverges from disk; auto-reload keeps it
+  session.edit(); // tuning diverges from disk; auto-reload keeps it
 
   const timing = reason.startsWith('duration:') || reason.startsWith('frame-duration:');
   // Debounce writing back to textarea for high-frequency events to maintain 60 FPS performance
@@ -829,16 +864,25 @@ bus.on(EV.ANCHOR_DROP, (anchor) => {
 els.characterSelect?.addEventListener('change', async () => {
   const charName = els.characterSelect.value;
   if (!charName) return;
+  if (!confirmDiscard()) {
+    els.characterSelect.value = currentChar;
+    return;
+  }
   try {
     await loadAsset(charName);
     publishStudioContext();
   } catch (e) {
     console.warn('Failed to load character:', charName, e);
+    if (els.characterSelect.value === charName) els.characterSelect.value = currentChar;
+    els.sourceBadge.textContent = `assets/${charName} did not load`;
+    els.sourceBadge.title = String(e?.message ?? e);
+    announce(els.sourceBadge.textContent);
   }
 });
 
 // --- Copy + interaction handlers ---
 async function copyToClipboard(text, btn, okLabel = '✓ Copied') {
+  if (!text) { flashLabel(btn, '✗ Nothing to copy', false); return false; }
   const ok = await writeClipboard(text);
   flashLabel(btn, ok ? okLabel : '✗ Copy failed', ok);
   return ok;
@@ -897,24 +941,14 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === ',') { const p = preview.togglePlayPause(); updatePlayPauseBtn(p); }
 });
 
-// --- After a character loads: mtime seed, polling ---
-async function afterCharLoaded(charName) {
-  await seedMtime(charName);
-  startPolling();
-}
-
-async function seedMtime(charName) {
+// --- Changes on disk ---
+/** Modification times of an asset's atlas.json and sheet; null when the server cannot tell. */
+async function fetchFileTimes(charName) {
   try {
     const r = await fetch(`/api/status?char=${encodeURIComponent(charName)}`);
-    if (r.ok) {
-      const s = await r.json();
-      lastSheetMtime = s.sheetMtime || 0;
-      lastAtlasMtime = s.atlasMtime || 0;
-    }
-  } catch {
-    lastSheetMtime = 0;
-    lastAtlasMtime = 0;
-  }
+    if (r.ok) return await r.json();
+  } catch { /* no API server */ }
+  return { sheetMtime: null, atlasMtime: null };
 }
 
 function startPolling() {
@@ -933,42 +967,35 @@ document.addEventListener('visibilitychange', () => {
 });
 
 async function checkForUpdates() {
-  if (pollInFlight || !els.autoReload?.checked || !currentChar) return;
+  // An import is not on disk, so nothing there replaces it.
+  if (pollInFlight || !els.autoReload?.checked || !currentChar || session.origin === 'import') return;
   pollInFlight = true;
   const targetChar = currentChar;
   try {
-    const r = await fetch(`/api/status?char=${encodeURIComponent(targetChar)}`);
-    if (!r.ok || targetChar !== currentChar) return;
-    const s = await r.json();
-    const sheetChanged = Boolean(s.sheetMtime && s.sheetMtime > lastSheetMtime);
-    const atlasChanged = Boolean(!jsonDirty && s.atlasMtime && s.atlasMtime > lastAtlasMtime);
-    if (s.sheetMtime) lastSheetMtime = Math.max(lastSheetMtime, s.sheetMtime);
-    if (s.atlasMtime) lastAtlasMtime = Math.max(lastAtlasMtime, s.atlasMtime);
-    if (sheetChanged || atlasChanged) {
-      await autoReloadAssets();
-    }
-  } catch { /* no API server (plain static host) */ }
-  finally {
-    pollInFlight = false;
-  }
-}
-
-async function autoReloadAssets() {
-  try {
-    if (jsonDirty) { // keep the edited atlas, swap only the sheet image
-      const sheetUrl = `${assetBase(currentChar)}/${atlas.meta?.image || `${currentChar}.png`}`;
-      baseImageUrl = sheetUrl;
-      await loadSheetImage(sheetUrl, atlas);
-      if (currentUnit) playState(currentUnit);
-      els.sourceBadge.textContent = '↻ sheet updated (JSON kept)';
+    const seen = await fetchFileTimes(targetChar);
+    if (targetChar !== currentChar) return;
+    const sheetChanged = Boolean(seen.sheetMtime && seen.sheetMtime !== lastSheetMtime);
+    const atlasChanged = Boolean(seen.atlasMtime && seen.atlasMtime !== lastAtlasMtime);
+    if (sheetChanged) lastSheetMtime = seen.sheetMtime; // even if the reload fails: retry on the next change only
+    if (session.dirty && session.origin === 'disk') {
+      if (sheetChanged) await swapSheet('↻ sheet updated (JSON kept)');
+      // lastAtlasMtime stays, so Save to disk asks before it overwrites the other version.
+      if (atlasChanged && els.sourceBadge.textContent !== CHANGED_ON_DISK) {
+        els.sourceBadge.textContent = CHANGED_ON_DISK;
+        announce(CHANGED_ON_DISK);
+      }
+    } else if (sheetChanged || (atlasChanged && seen.atlasMtime !== triedAtlasMtime)) {
+      triedAtlasMtime = seen.atlasMtime;
+      await loadFromDisk(targetChar, '↻ auto-reloaded', () => targetChar !== currentChar || (session.dirty && session.origin === 'disk'));
+      posePanels?.showTpose(currentChar);
     } else {
-      const { atlasData, imageUrl } = await fetchAssetAtlas(currentChar);
-      await loadAtlas(atlasData, imageUrl, '↻ auto-reloaded');
+      return;
     }
-    posePanels?.showTpose(currentChar);
     publishStudioContext();
   } catch (error) {
     console.warn('Auto-reload failed:', error);
+  } finally {
+    pollInFlight = false;
   }
 }
 
@@ -989,7 +1016,7 @@ function flashLabel(btn, label, ok = true) {
     btn.replaceChildren(...original);
     btn.classList.remove('copied');
     flashes.delete(btn);
-  }, 1600);
+  }, ok ? 1600 : 4000); // a reason takes longer to read
   flashes.set(btn, { original, timer });
 }
 
@@ -1051,29 +1078,40 @@ els.framePromptDetails?.addEventListener('toggle', () => {
   }
 });
 
+async function postSave(payload) {
+  const r = await fetch('/api/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return { ...await r.json(), changedOnDisk: r.status === 412 };
+}
+
 els.btnSaveDisk?.addEventListener('click', async () => {
-  if (!currentChar) { flashLabel(els.btnSaveDisk, '✗ no character', false); return; }
+  const blocked = currentChar ? session.saveBlocker() : 'no character';
+  if (blocked) { flashLabel(els.btnSaveDisk, `✗ ${blocked}`, false); return; }
   els.btnSaveDisk.classList.add('busy');
 
-  const prefix = els.characterSelect?.selectedOptions[0]?.dataset.prefix || '';
-  const payload = { char: currentChar, prefix, atlas };
+  const payload = { char: currentChar, prefix: assetPrefix(currentChar), atlas };
+  if (lastAtlasMtime) payload.atlasMtime = lastAtlasMtime; // the server refuses if the file is another version
   // A keyed copy only when the editor keyed the sheet; pre-keyed sheets need none.
   const keyed = preview.getKeyedSheetCanvas();
   if (keyed) payload.keyedImage = keyed.toDataURL('image/png');
+  const settle = session.beginSave(JSON.stringify(atlas));
 
   try {
-    const r = await fetch('/api/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    const j = await r.json();
-    flashLabel(els.btnSaveDisk, j.ok ? '✓ Saved to disk' : '✗ ' + (j.error || 'failed'), j.ok);
-    if (j.ok) {
-      jsonDirty = false;
-      await seedMtime(currentChar);
+    let result = await postSave(payload);
+    if (result.changedOnDisk && window.confirm(`${payload.char}/atlas.json was changed by another program. Overwrite it?`)) {
+      delete payload.atlasMtime;
+      payload.atlas = atlas;
+      result = await postSave(payload);
     }
-  } catch (e) {
+    flashLabel(els.btnSaveDisk, result.ok ? '✓ Saved to disk' : `✗ ${result.error || 'failed'}`, Boolean(result.ok));
+    if (result.ok && settle(JSON.stringify(atlas))) {
+      lastAtlasMtime = result.atlasMtime;
+      els.sourceBadge.textContent = `assets/${currentChar} saved`;
+    }
+  } catch {
     flashLabel(els.btnSaveDisk, '✗ save failed', false);
   } finally {
     els.btnSaveDisk.classList.remove('busy');

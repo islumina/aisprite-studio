@@ -155,7 +155,10 @@ export function resolvePlayback(atlas, unitName) {
     frameDurations: frameKeys.map((fk) => Math.max(1, Math.round(
       (own(atlas.frames, fk)?.duration || frameFallback) / speed,
     ))),
-    anchor: first.anchor || { ...DEFAULT_ANCHOR },
+    anchor: {
+      x: Number.isFinite(first.anchor?.x) ? first.anchor.x : DEFAULT_ANCHOR.x,
+      y: Number.isFinite(first.anchor?.y) ? first.anchor.y : DEFAULT_ANCHOR.y,
+    },
     sourceSize: first.sourceSize || { ...DEFAULT_SOURCE_SIZE },
   };
 }

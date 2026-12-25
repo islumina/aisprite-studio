@@ -76,6 +76,7 @@ async function isFile(filePath) {
 function noCacheHeaders() {
   return {
     "x-content-type-options": "nosniff",
+    "content-security-policy": "frame-ancestors 'self'", // no other site may frame the editor and its Save button
     "cache-control": "no-store, no-cache, must-revalidate, max-age=0",
     pragma: "no-cache",
     expires: "0",
@@ -267,12 +268,16 @@ async function assetStatus(projectRoot, asset) {
   } catch {
     image = `${asset}.png`;
   }
-  const modified = async (filePath) => await isFile(filePath) ? (await stat(filePath)).mtimeMs / 1000 : 0;
   return {
     char: asset,
-    atlasMtime: await modified(atlasPath),
-    sheetMtime: await modified(path.join(base, atlasPrefix, image)),
+    atlasMtime: await modifiedAt(atlasPath),
+    sheetMtime: await modifiedAt(path.join(base, atlasPrefix, image)),
   };
+}
+
+/** Seconds, or 0 when there is no such file. */
+async function modifiedAt(filePath) {
+  return await isFile(filePath) ? (await stat(filePath)).mtimeMs / 1000 : 0;
 }
 
 async function saveEditorOutput(projectRoot, data) {
@@ -283,9 +288,13 @@ async function saveEditorOutput(projectRoot, data) {
   if (data.atlas !== undefined && !(isObject(data.atlas) && isObject(data.atlas.frames) && isObject(data.atlas.meta))) {
     throw new HttpError(400, "atlas must be an object with frames and meta objects");
   }
+  if (data.atlasMtime !== undefined && !Number.isFinite(data.atlasMtime)) {
+    throw new HttpError(400, "atlasMtime must be a number");
+  }
 
   const directorySegments = ["assets", data.char, ...(data.prefix ? [data.prefix] : [])];
   const targetDirectory = await ensureContainedDirectory(projectRoot, directorySegments);
+  const atlasPath = path.join(targetDirectory, "atlas.json");
   let keyedOutput;
   if (data.keyedImage != null) {
     const png = decodePngDataUrl(data.keyedImage);
@@ -297,13 +306,22 @@ async function saveEditorOutput(projectRoot, data) {
     keyedOutput = { png, stem };
   }
   if (data.atlas !== undefined) {
-    await atomicWrite(path.join(targetDirectory, "atlas.json"), `${JSON.stringify(data.atlas, null, 2)}\n`);
+    // An atlas.json that names a missing sheet would leave the character unable to load.
+    const sheet = path.basename(typeof data.atlas.meta.image === "string" && data.atlas.meta.image ? data.atlas.meta.image : `${data.char}.png`);
+    if (!await isFile(path.join(targetDirectory, sheet))) {
+      throw new HttpError(409, `Not saved: ${sheet} is not in ${directorySegments.join("/")}`);
+    }
+    if (data.atlasMtime !== undefined && await modifiedAt(atlasPath) !== data.atlasMtime) {
+      throw new HttpError(412, "atlas.json changed on disk");
+    }
+    await atomicWrite(atlasPath, `${JSON.stringify(data.atlas, null, 2)}\n`);
   }
   if (keyedOutput) {
     const pngPath = path.join(targetDirectory, `${keyedOutput.stem}_keyed.png`);
     await atomicWrite(pngPath, keyedOutput.png);
     await compressWebp(pngPath, path.join(targetDirectory, `${keyedOutput.stem}_keyed.webp`));
   }
+  return { atlasMtime: await modifiedAt(atlasPath) };
 }
 
 async function serveStatic(request, response, projectRoot, webeditorRoot, pathname) {
@@ -512,6 +530,7 @@ export function createStudioServer({ projectRoot = MODULE_ROOT } = {}) {
         const safeName = String(data.name ?? "").replaceAll(SAFE_FILE, "_");
         if (!safeName) throw new HttpError(400, "char and name required");
         if (typeof data.text !== "string") throw new HttpError(400, "text must be a string");
+        if (!data.text.trim()) throw new HttpError(400, "Prompt is empty, nothing saved");
         const filename = safeName.endsWith(".txt") ? safeName : `${safeName}.txt`;
         const promptDirectory = await ensureContainedDirectory(resolvedRoot, ["assets", data.char, "prompts"]);
         const promptPath = path.join(promptDirectory, filename);
@@ -519,8 +538,7 @@ export function createStudioServer({ projectRoot = MODULE_ROOT } = {}) {
         return sendJson(response, { ok: true, path: path.relative(resolvedRoot, promptPath) });
       }
       if (request.method === "POST" && url.pathname === "/api/save") {
-        await saveEditorOutput(resolvedRoot, await readJsonBody(request));
-        return sendJson(response, { ok: true });
+        return sendJson(response, { ok: true, ...await saveEditorOutput(resolvedRoot, await readJsonBody(request)) });
       }
       if (request.method === "GET" || request.method === "HEAD") {
         return await serveStatic(request, response, resolvedRoot, webeditorRoot, url.pathname);

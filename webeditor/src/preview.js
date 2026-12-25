@@ -18,6 +18,8 @@ let app = null;
 let sprite = null;
 let crosshairEl = null;
 let currentPb = null;
+let restAnchorY = null; // anchor of the sheet's first clip; places the subject in mid-canvas
+let _loadSeq = 0; // the newest loadSheet() call wins
 let _sheet = null; // current parsed Spritesheet instance
 let _sheetTexture = null; // the whole sheet image, for export
 let _sheetBitmap = null; // ImageBitmap behind _sheetTexture; closed when the sheet is replaced
@@ -113,10 +115,20 @@ export function getKeyedSheetCanvas() {
   return _sheetTexture ? keyedCanvas(_sheetTexture, _sheetKey) : null;
 }
 
-/** Draw a premium glowing crosshair for pivot anchor. */
+/** Draw one packed frame of the loaded sheet (before keying) into a small canvas. */
+export function drawFrame(canvas, frame) {
+  canvas.width = canvas.height = 96;
+  if (!_sheetBitmap || !frame) return;
+  const scale = Math.min(96 / frame.w, 96 / frame.h);
+  const w = frame.w * scale;
+  const h = frame.h * scale;
+  canvas.getContext('2d').drawImage(_sheetBitmap, frame.x, frame.y, frame.w, frame.h, (96 - w) / 2, 96 - h, w, h);
+}
+
+/** Draw the crosshair for the pivot anchor. */
 function drawPivotCrosshair(g) {
   g.clear();
-  const color = 0xec4899;
+  const color = 0xe8735a;
   // Outer circle (accent color)
   g.circle(0, 0, 10).stroke({ width: 2.5, color: color });
   // Center dot
@@ -172,8 +184,6 @@ export async function initPreview(container, crosshair) {
   app.stage.addChild(viewport);
 
   sprite = new PIXI.AnimatedSprite([PIXI.Texture.EMPTY]);
-  sprite.x = vw / 2;
-  sprite.y = vh * 0.65;
 
   prevSprite = new PIXI.Sprite(PIXI.Texture.EMPTY);
   nextSprite = new PIXI.Sprite(PIXI.Texture.EMPTY);
@@ -203,7 +213,7 @@ export async function initPreview(container, crosshair) {
   setupPivotDrag(windowListeners.signal);
   app.ticker.add(advanceClock);
 
-  // Follow the host: window resizes, the viewer-mode breakpoint, and layout changes
+  // Follow the host: window resizes, the Tools panel, and layout changes
   // that fire no window resize. Zoom and pan (the viewport transform) are kept.
   hostObserver = new ResizeObserver(() => resizeToHost(container));
   hostObserver.observe(container);
@@ -222,18 +232,21 @@ function resizeToHost(container) {
   app.render(); // resizing clears the canvas; draw now rather than show a blank frame
 }
 
-/** Centre the sprite and fit its source frame to ~55% of the renderer. */
+/**
+ * Fit the source frame to 80% of the renderer. The anchor stays at one screen point for
+ * every clip of a sheet, so a clip whose anchor is off still jumps visibly.
+ */
 function layoutSprite() {
   if (!sprite || !app) return;
   const rw = app.screen.width; // CSS pixels, whatever the resolution
   const rh = app.screen.height;
   sprite.x = rw / 2;
-  sprite.y = rh * 0.65;
   if (!currentPb) return;
   // sourceSize is the original untrimmed frame size (e.g. 512x512)
   const sourceH = currentPb.sourceSize?.h || DEFAULT_SOURCE_SIZE.h;
   const sourceW = currentPb.sourceSize?.w || DEFAULT_SOURCE_SIZE.w;
-  const fitScale = Math.min((rh * 0.55) / sourceH, (rw * 0.55) / sourceW);
+  const fitScale = Math.min((rh * 0.8) / sourceH, (rw * 0.8) / sourceW);
+  sprite.y = rh / 2 + (restAnchorY - 0.5) * sourceH * fitScale;
   sprite.scale.set(fitScale, fitScale);
   updateOnionSkin();
   positionCrosshair(currentPb.anchor);
@@ -257,22 +270,37 @@ export async function loadSheet(imageUrl, atlasData) {
   const bustUrl = /^(data:|blob:)/.test(imageUrl)
     ? imageUrl
     : imageUrl + (imageUrl.includes('?') ? '&' : '?') + `_t=${Date.now()}`;
-  const bitmap = await loadBitmap(bustUrl); // before releasing anything, so a failed fetch keeps the old sheet
+  const seq = ++_loadSeq;
+  // Fetch and parse before releasing anything, so a sheet that fails to load keeps the old one.
+  const bitmap = await loadBitmap(bustUrl);
   const detection = detectImageKey(bitmap);
+  const texture = bitmapTexture(bitmap);
+  const sheet = new PIXI.Spritesheet({ texture, data: sheetAtlasData(atlasData) });
+  const discard = () => {
+    sheet.destroy(true);
+    bitmap.close();
+  };
+  try {
+    await sheet.parse();
+  } catch (error) {
+    discard();
+    throw error;
+  }
+  if (seq !== _loadSeq) { // a newer load started meanwhile
+    discard();
+    return null;
+  }
 
   // Detach the old textures before destroying them.
   if (sprite) sprite.textures = [PIXI.Texture.EMPTY];
   if (prevSprite) prevSprite.texture = PIXI.Texture.EMPTY;
   if (nextSprite) nextSprite.texture = PIXI.Texture.EMPTY;
   _sheet?.destroy(true); // also destroys the base texture and its source
-  _sheet = null;
-  _sheetTexture = null;
   _sheetBitmap?.close();
+  _sheet = sheet;
+  _sheetTexture = texture;
   _sheetBitmap = bitmap;
-
-  _sheetTexture = bitmapTexture(bitmap);
-  _sheet = new PIXI.Spritesheet({ texture: _sheetTexture, data: sheetAtlasData(atlasData) });
-  await _sheet.parse();
+  restAnchorY = null;
   _sheetKey = detection;
   applyChroma();
   return detection;
@@ -324,12 +352,13 @@ export function playUnit(pb, opts = {}) {
     return;
   }
   currentPb = pb;
+  restAnchorY ??= pb.anchor.y;
   _paused = false;
   _onFrameChange = opts.onFrameChange || null;
 
   sprite.textures = textures;
   sprite.anchor.set(pb.anchor.x, pb.anchor.y);
-  layoutSprite(); // centred, feet at 65% of the height, source frame fitted to ~55%
+  layoutSprite(); // source frame centred and fitted
   sprite.onFrameChange = () => {
     _emitFrame();
     updateOnionSkin();

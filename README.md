@@ -27,7 +27,7 @@ AI Sprite Studio is a workflow-optimised development platform for game sprite ge
    - **Prompt Panels**: show the exact task the MCP server gives an agent for the selected animation or frame.
    - **Direct Disk Save**: `POST /api/save` persists the atlas JSON and an optional keyed PNG.
    - **Host Bridge**: `aibridgejs` exposes bounded iframe commands and read-only editor context to an embedding page; automated disk submission remains local MCP-only.
-   - **Viewer Mode**: at 900 px wide or less the editor becomes a read-only player.
+   - **Narrow screens**: at 900 px wide or less, Tools opens below the preview.
 
 The CLI pack step is gated: `qa-report.json` must contain both `overall: "pass"` and `visual_qa.status: "pass"`. Deterministic checks or `--skip-vision` alone cannot approve generated art.
 
@@ -56,13 +56,13 @@ npm run serve
 
 The server binds to `127.0.0.1` by default. For deliberate LAN testing, set `AISPRITE_STUDIO_HOST=0.0.0.0` and open the editor by IP address with `?mode=local` (e.g. `http://192.168.1.20:8080/?mode=local`); the server answers only loopback names and IP literals, and it has no authentication, so do not expose it on an untrusted network.
 
-Open `http://localhost:8080/?char=reimu`. Use the timeline scrubber, pivot adjustments, Browser Pipeline card, and chroma key panel.
+Open `http://localhost:8080/?char=reimu`. Pick a state and step through its frames below the preview. **Import** and **Export** are at the top right; **Tools** holds playback, anchor, background, prompts, `atlas.json` and the AI agent settings.
 
 ---
 
 ### 3. Custom Sprite Generation Pipeline
 
-You can either run **100% in the browser** using the **Browser Pipeline (JS)** card (download the 4K Guide PNG → generate in Gemini → drop the 4K PNG onto the card → Export WebP + Export JSON), or automate disk assets via the local MCP server + Node CLI:
+You can either run **100% in the browser** (Import → Options → Layout guide → generate in Gemini → drop the 4K PNG on the editor → Export the packed WebP and `atlas.json`), or automate disk assets via the local MCP server + Node CLI:
 
 #### Step A: Set up the asset folder
 1. Create `assets/my_hero/`.

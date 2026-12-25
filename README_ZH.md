@@ -27,7 +27,7 @@ AI Sprite Studio 是一個專為遊戲美術資產設計的開發平台，支援
    - **Prompt 面板**：顯示 MCP server 會交給 agent 的完整 task，對應目前選取的動畫或影格。
    - **本地直寫存檔**：`POST /api/save` 寫入 atlas JSON，並可選擇輸出去背 PNG。
    - **Host Bridge**：以 `aibridgejs` 向嵌入頁面提供受限 iframe 指令與唯讀 editor context；自動化磁碟提交仍走本機 MCP。
-   - **Viewer 模式**：寬度 900 px 以下時切換為唯讀播放器。
+   - **窄螢幕**：寬度 900 px 以下時，Tools 會在預覽下方展開。
 
 CLI pack 設有品質 gate：`qa-report.json` 必須同時具備 `overall: "pass"` 與 `visual_qa.status: "pass"`。僅通過 deterministic checks 或使用 `--skip-vision`，都不能視為生圖已核准。
 
@@ -56,13 +56,13 @@ npm run serve
 
 伺服器預設只綁定 `127.0.0.1`。若確實需要 LAN 測試，請設定 `AISPRITE_STUDIO_HOST=0.0.0.0`，並以 IP 位址加上 `?mode=local` 開啟（例如 `http://192.168.1.20:8080/?mode=local`）。伺服器只接受 loopback 名稱與 IP 位址作為 Host，而且沒有驗證機制，請勿暴露在不受信任的網路。
 
-在瀏覽器中開啟 `http://localhost:8080/?char=reimu`，可以拖曳時間軸、微調錨點（Pivot）、使用 **Browser Pipeline (JS)** 卡片，或調整去背參數。
+在瀏覽器中開啟 `http://localhost:8080/?char=reimu`，在預覽下方選動作、逐格檢視。右上角是 **Import** 和 **Export**，**Tools** 裡有播放、錨點、去背、提示詞、`atlas.json` 和 AI agent 設定。
 
 ---
 
 ### 3. 自訂 Sprite 製作工作流（純網頁或 AI MCP 協作）
 
-你可以**全程在瀏覽器內**透過左側 **Browser Pipeline (JS)** 卡片完成（下載 4K Guide PNG → 交給 Gemini 生圖 → 拖回卡片自動切格、QA 與打包 → 匯出 WebP 與 JSON），或搭配本機 MCP server + Node CLI 自動寫入磁碟：
+你可以**全程在瀏覽器內**完成（Import → Options → Layout guide 下載參考格線 → 交給 Gemini 生圖 → 把 PNG 拖回編輯器自動切格、QA 與打包 → Export 匯出 WebP 與 JSON），或搭配本機 MCP server + Node CLI 自動寫入磁碟：
 
 #### 步驟 A：準備資產資料夾
 1. 建立 `assets/my_hero/`。

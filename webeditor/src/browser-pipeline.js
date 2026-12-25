@@ -61,6 +61,7 @@ export function sanitiseIdentifier(raw, fallback = "idle") {
 export function configureBrowserPipeline({
   getActiveContext,
   onPackedAtlas,
+  onSheetExport,
   flashLabel,
   announce,
 }) {
@@ -75,7 +76,6 @@ export function configureBrowserPipeline({
   const fileInput = document.getElementById("bp-file-input");
   const dropZone = document.getElementById("bp-dropzone");
   const statusEl = document.getElementById("bp-status");
-  const exportRow = document.getElementById("bp-export-row");
   const btnExportWebp = document.getElementById("btn-bp-export-webp");
   const btnExportPng = document.getElementById("btn-bp-export-png");
 
@@ -91,6 +91,7 @@ export function configureBrowserPipeline({
   const pending = new Map();
   let lastSheetPngBytes = null;
   let lastAssetName = "custom_sprite";
+  let importSeq = 0; // the newest import wins
 
   function ensureWorker() {
     if (worker) return worker;
@@ -107,6 +108,8 @@ export function configureBrowserPipeline({
       const err = new Error(event.message || "Pipeline worker crashed");
       for (const entry of pending.values()) entry.reject(err);
       pending.clear();
+      worker?.terminate(); // a worker that failed to load never answers; the next import starts a new one
+      worker = null;
     });
     return worker;
   }
@@ -187,7 +190,11 @@ export function configureBrowserPipeline({
 
   async function handleFiles(fileList) {
     const files = Array.from(fileList ?? []).filter((f) => f && f.size > 0);
-    if (files.length === 0) return;
+    if (files.length === 0) {
+      if (fileList?.length) setStatus("Pipeline error: the file is empty (0 bytes)", "error");
+      return;
+    }
+    const seq = ++importSeq;
 
     btnImport.classList.add("busy");
     try {
@@ -245,9 +252,7 @@ export function configureBrowserPipeline({
         );
       }
 
-      lastSheetPngBytes = result.sheetPngBytes;
-      lastAssetName = spec.assetName;
-      if (exportRow) exportRow.hidden = false;
+      if (seq !== importSeq) return;
 
       const qa = result.qaReport;
       const animKey = Object.keys(qa.animations ?? {})[0];
@@ -255,22 +260,30 @@ export function configureBrowserPipeline({
       const firstHint = hints[0] ? ` — ${hints[0]}` : "";
       const tone = qa.overall === "pass" ? "ok" : "warn";
       const summary = `QA ${qa.score}/100 (${qa.overall}) · Packed ${result.atlas.meta.size.w}×${result.atlas.meta.size.h}px${firstHint}`;
-      setStatus(summary, tone);
-      announce?.(summary);
-
-      const dataUrl = bytesToBase64DataUrl(result.sheetPngBytes, "image/png");
-      await onPackedAtlas?.({
+      const accepted = await onPackedAtlas?.({
         atlas: result.atlas,
-        imageUrl: dataUrl,
+        imageUrl: bytesToBase64DataUrl(result.sheetPngBytes, "image/png"),
         badge: `Browser Packed · QA ${qa.score}/100`,
         assetName: spec.assetName,
       });
+      if (seq !== importSeq) return;
+      if (!accepted) {
+        setStatus("Import cancelled");
+        return;
+      }
+      lastSheetPngBytes = result.sheetPngBytes;
+      lastAssetName = spec.assetName;
+      setStatus(summary, tone);
+      announce?.(summary);
     } catch (err) {
+      if (seq !== importSeq) return;
       setStatus(`Pipeline error: ${err.message}`, "error");
       announce?.(`Pipeline error: ${err.message}`);
     } finally {
-      btnImport.classList.remove("busy");
-      fileInput.value = "";
+      if (seq === importSeq) {
+        btnImport.classList.remove("busy");
+        fileInput.value = "";
+      }
     }
   }
 
@@ -285,13 +298,20 @@ export function configureBrowserPipeline({
     dropZone.addEventListener("drop", (e) => {
       stop(e);
       dropZone.classList.remove("drag-over");
+      document.getElementById("import-panel")?.togglePopover(true); // shows progress and the QA result
       handleFiles(e.dataTransfer?.files);
     });
   }
 
+  function saveSheet(blob, extension) {
+    const name = `${lastAssetName}.${extension}`;
+    downloadBlob(blob, name);
+    onSheetExport?.(name);
+  }
+
   btnExportPng?.addEventListener("click", () => {
     if (!lastSheetPngBytes) return;
-    downloadBlob(new Blob([lastSheetPngBytes], { type: "image/png" }), `${lastAssetName}.png`);
+    saveSheet(new Blob([lastSheetPngBytes], { type: "image/png" }), "png");
     flashLabel?.(btnExportPng, "✓ PNG saved", true);
   });
 
@@ -299,11 +319,11 @@ export function configureBrowserPipeline({
     if (!lastSheetPngBytes) return;
     const webp = await pngBytesToWebpBlob(lastSheetPngBytes);
     if (!webp) {
-      downloadBlob(new Blob([lastSheetPngBytes], { type: "image/png" }), `${lastAssetName}.png`);
+      saveSheet(new Blob([lastSheetPngBytes], { type: "image/png" }), "png");
       flashLabel?.(btnExportWebp, "✓ PNG fallback", true);
       return;
     }
-    downloadBlob(webp, `${lastAssetName}.webp`);
+    saveSheet(webp, "webp");
     flashLabel?.(btnExportWebp, "✓ WebP saved", true);
   });
 

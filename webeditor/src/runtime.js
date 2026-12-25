@@ -46,6 +46,11 @@ function unitControl(atlas) {
   return { inputs: {}, states, transitions: [], ...(units[0] ? { initial: units[0].name } : {}) };
 }
 
+/** The atlas as a game loads it with aispritejs: one without a control block gets the states the preview plays. */
+export function exportableAtlas(atlas) {
+  return hasControlBlock(atlas) ? atlas : { ...atlas, ...unitControl(atlas) };
+}
+
 /**
  * The aispritejs graph the preview plays. Throws InvalidAtlasError /
  * InvalidGraphError (with the library's message) for a malformed control block,
@@ -73,9 +78,10 @@ function pinnedState({ animation, speed }) {
  * Start the preview runtime.
  *
  * Preview lock: `loopState` names the state the artist picked while the lock is
- * on. That state loops for inspection even if the graph plays it once. Firing a
- * trigger releases the pin for good, so the trigger's clip plays once and returns
- * per the graph (Space in a locked idle plays `hit` once, then idle again).
+ * on. That state loops for inspection even if the graph plays it once or would
+ * leave it at once (`run` while speed is 0). Driving the graph from the keyboard
+ * releases the pin for good, so everything then plays per the graph (Space in a
+ * locked idle plays `hit` once, then idle again).
  *
  * @param {any} atlas  A normalised atlas.
  * @param {{ onState?: (state: string) => void, initialState?: string, loopState?: string|null }} [options]
@@ -101,7 +107,7 @@ export function createPreviewRuntime(atlas, { onState, initialState, loopState =
     animator?.dispose();
     const states = pinned ? { ...graph.states, [pinned]: pinnedState(graph.states[pinned]) } : graph.states;
     const initial = startState && graph.states[startState] ? startState : graph.initial;
-    animator = createSpriteAnimator({ ...graph, states, ...(initial !== undefined ? { initial } : {}) });
+    animator = createSpriteAnimator({ ...graph, states, ...(pinned ? { transitions: [] } : {}), ...(initial !== undefined ? { initial } : {}) });
     for (const [name, value] of inputs) animator.setInput(name, value);
     unsubscribe = animator.onStateChange((to) => onState?.(to));
   }
@@ -128,11 +134,11 @@ export function createPreviewRuntime(atlas, { onState, initialState, loopState =
     send(command) {
       const target = commandTarget(command);
       if (!target) return;
+      if (pinned) {
+        pinned = null;
+        build(animator.activeState);
+      }
       if (target.trigger) {
-        if (pinned) {
-          pinned = null; // a trigger always plays per the graph, never pinned
-          build(animator.activeState);
-        }
         animator.fireTrigger(target.trigger);
       } else {
         inputs.set(target.input, target.value);

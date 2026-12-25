@@ -436,6 +436,19 @@ test("row: cuts poses in reading order at shared scale, keeps jumps, centres eff
   assert.equal(extractPoses(speckPic, fxLayout, 256, "character").frames.length, 2);
 });
 
+test("extractPoses accepts every pose in one line and still checks the count", () => {
+  const l4 = planLayout(4, GUIDE_CANVAS_1K);
+  assert.equal(l4.rows, 2);
+  const strip = (frames) => {
+    const layout = { frames, columns: frames, rows: 1, slot: 256, canvas: [256 * frames, 320] };
+    return makeRowPicture(layout, Array.from({ length: frames }, () => [120, 180, 0]));
+  };
+  const { frames, report } = extractPoses(strip(4), l4, 128, "character");
+  assert.equal(frames.length, 4);
+  assert.deepEqual([report.layout.columns, report.layout.rows], [4, 1]);
+  assert.throws(() => extractPoses(strip(4), planLayout(6, GUIDE_CANVAS_1K), 128, "character"), /found 4 pose\(s\), expected 6/);
+});
+
 test("row disk: writes all frames or none and rejects unknown animations", async () => {
   const req = { frame_size: 128, asset_type: "character", row_resolution: "1k", animations: [{ action: "idle", direction: "front", frames: 4 }] };
   const tmp = await mkdtemp(path.join(os.tmpdir(), "aisprite-row-test-"));

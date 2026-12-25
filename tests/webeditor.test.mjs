@@ -23,11 +23,12 @@ import {
   parseAnchorValue,
 } from "../webeditor/src/constants.js";
 import { createMockAdapter } from "aibridgejs/mock";
+import { createEditSession } from "../webeditor/src/edit-session.js";
 import { allowedParentOrigin, createStudioHostBridge } from "../webeditor/src/host-bridge.js";
 import { hasShortcutModifier, initKeyboard, isInteractiveTarget } from "../webeditor/src/keyboard.js";
 import { mockAtlas } from "../webeditor/src/mock.js";
 import { resolveStudioMode } from "../webeditor/src/mode.js";
-import { createPreviewRuntime, previewControls, toSpriteGraph, validateAtlas } from "../webeditor/src/runtime.js";
+import { createPreviewRuntime, exportableAtlas, previewControls, toSpriteGraph, validateAtlas } from "../webeditor/src/runtime.js";
 import { clampPivotDrag, nextZoomScale, setupViewportInteraction, zoomAround, ZOOM } from "../webeditor/src/viewport.js";
 import { checkVendor, updateVendor } from "../tools/vendor-update.mjs";
 
@@ -248,6 +249,15 @@ test("a trigger plays once and returns, even with the preview lock on", () => {
   assert.deepEqual(pinned.states, ["hit", "idle"]);
   pinned.runtime.dispose();
 
+  // Lock on, run picked while speed is 0: it stays until the keyboard drives the graph.
+  const running = recordRuntime(atlas, { initialState: "run", loopState: "run" });
+  play(running.runtime, 2000);
+  assert.deepEqual(running.states, ["run"]);
+  running.runtime.send("MOVE_RIGHT");
+  running.runtime.send("STOP");
+  assert.deepEqual(running.states, ["run", "idle"]);
+  running.runtime.dispose();
+
   // Lock off: the picked one-shot follows its onEnd.
   const unlocked = recordRuntime(atlas, { initialState: "hit" });
   play(unlocked.runtime, 2000);
@@ -384,7 +394,7 @@ test("anchor, size and frame-duration fallbacks come from constants.js", () => {
   runtime.tick(1);
   assert.equal(runtime.frameIndex, 1);
   runtime.dispose();
-  for (const frame of Object.values(mockAtlas().frames)) assert.deepEqual(frame.anchor, DEFAULT_ANCHOR);
+  for (const frame of Object.values(mockAtlas().frames)) assert.deepEqual(frame.anchor, { x: 0.5, y: 180 / 192 });
 
   assert.equal(parseAnchorValue("0", 0.5), 0, "0 is a valid anchor");
   assert.equal(parseAnchorValue("1.4", 0.5), 1);
@@ -722,4 +732,161 @@ test("normaliseAtlas and atlas mutators block __proto__, constructor, and protot
   assert.deepEqual(getUnits(clean).map((u) => u.name), ["idle"]);
   setOnEnd(clean, "__proto__", "hold");
   assert.equal(({}).onEnd, undefined);
+});
+
+test("Save to disk is refused for an import and for the demo", () => {
+  const session = createEditSession();
+  session.open("disk");
+  assert.equal(session.saveBlocker(), null);
+  session.open("import");
+  assert.match(session.saveBlocker(), /use Export/);
+  session.open("demo");
+  assert.match(session.saveBlocker(), /demo/);
+});
+
+test("unsaved work is an edit that was neither saved nor exported", () => {
+  const session = createEditSession();
+  session.open("disk");
+  assert.equal(session.unsaved("a"), false);
+  session.edit();
+  assert.equal(session.unsaved("b"), true);
+  session.exported("b");
+  assert.equal(session.unsaved("b"), false);
+  assert.equal(session.unsaved("c"), true, "edited again after the export");
+  session.beginSave("c")("c");
+  assert.equal(session.unsaved("c"), false);
+
+  session.open("demo");
+  session.edit();
+  assert.equal(session.unsaved("d"), false, "nobody loses the demo");
+});
+
+test("a save that finishes late clears neither a newer edit nor another character", () => {
+  const session = createEditSession();
+  session.open("disk");
+  session.edit();
+  assert.equal(session.beginSave("a")("b"), true);
+  assert.equal(session.dirty, true, "edited while the save ran");
+
+  const settle = session.beginSave("b");
+  session.open("disk"); // switched character
+  session.edit();
+  assert.equal(settle("b"), false);
+  assert.equal(session.dirty, true);
+});
+
+test("the editor asks before it drops unsaved work and before it overwrites a changed file", async () => {
+  const editor = await readWebeditor("src/editor.js");
+  assert.match(editor, /addEventListener\('beforeunload',[^;]*hasUnsavedWork\(\)/);
+  const change = editor.slice(editor.indexOf("els.characterSelect?.addEventListener('change'"));
+  assert.ok(change.indexOf("confirmDiscard()") < change.indexOf("loadAsset(charName)"), "asks before it switches");
+  const save = editor.slice(editor.indexOf("els.btnSaveDisk?.addEventListener('click'"));
+  assert.ok(save.indexOf("session.saveBlocker()") < save.indexOf("postSave(payload)"), "refuses before it sends");
+  assert.match(save, /changedOnDisk && window\.confirm/);
+});
+
+test("an exported animations-only atlas loads in a game with aispritejs", async () => {
+  const { loadAtlas } = await import("aispritejs/atlas");
+  const cell = (x) => ({ frame: { x, y: 0, w: 8, h: 8 }, sourceSize: { w: 8, h: 8 }, duration: 100 });
+  const exported = exportableAtlas({
+    meta: { image: "demo.png", size: { w: 16, h: 8 } },
+    frames: { attack_00: cell(0), attack_01: cell(8), idle_00: cell(0) },
+    animations: { attack: ["attack_00", "attack_01"], idle: ["idle_00"] },
+    animationConfig: { attack: { onEnd: "hold" } },
+  });
+  const animator = loadAtlas(exported);
+  assert.equal(animator.activeState, "attack");
+  animator.dispose();
+  assert.equal(exported.states.attack.loop, false);
+  assert.equal(exported.states.idle.loop, true);
+  assert.equal(exportableAtlas(exported), exported, "an atlas with its own states is left alone");
+});
+
+test("an anchor of the wrong type falls back to the default", () => {
+  const atlas = demoAtlas();
+  atlas.frames.idle_00.anchor = { x: "left", y: 0.9 };
+  assert.deepEqual(resolvePlayback(atlas, "idle").anchor, { x: DEFAULT_ANCHOR.x, y: 0.9 });
+});
+
+/** configureBrowserPipeline() on stand-in elements and workers; `replies` holds one function per worker. */
+async function withBrowserPipeline(replies, onPackedAtlas, run) {
+  const { configureBrowserPipeline } = await import("../webeditor/src/browser-pipeline.js");
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) {
+      elements.set(id, Object.assign(new EventTarget(), {
+        value: "", dataset: {}, textContent: "", files: null, click() {},
+        classList: { add() {}, remove() {}, toggle() {} },
+      }));
+    }
+    return elements.get(id);
+  };
+  const saved = { document: globalThis.document, Worker: globalThis.Worker };
+  const workers = [];
+  globalThis.document = { getElementById: element };
+  globalThis.Worker = class extends EventTarget {
+    constructor() { super(); this.reply = replies[workers.length]; workers.push(this); }
+    terminate() { this.terminated = true; }
+    postMessage(message) { this.reply(this, message); }
+  };
+  try {
+    configureBrowserPipeline({ getActiveContext: () => ({ asset: "hero" }), onPackedAtlas });
+    const choose = async (...files) => {
+      const input = element("bp-file-input");
+      input.files = files;
+      input.dispatchEvent(new Event("change"));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    await run({ choose, status: element("bp-status"), workers });
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+}
+const pngFile = (name, size = 8) => ({ name, size, arrayBuffer: async () => new ArrayBuffer(size) });
+const packed = (worker, { id }, score = 100) => worker.dispatchEvent(Object.assign(new Event("message"), {
+  data: {
+    id, ok: true,
+    result: { sheetPngBytes: new Uint8Array(1), atlas: { meta: { size: { w: 1, h: 1 } } }, qaReport: { score, overall: "pass" } },
+  },
+}));
+
+test("a 0-byte image reports an error", async () => {
+  await withBrowserPipeline([], async () => true, async ({ choose, status, workers }) => {
+    await choose(pngFile("empty.png", 0));
+    assert.equal(status.dataset.tone, "error");
+    assert.match(status.textContent, /empty/);
+    assert.equal(workers.length, 0);
+  });
+});
+
+test("after the pipeline worker crashes, the next import starts a new one", async () => {
+  const crash = (worker) => worker.dispatchEvent(new Event("error"));
+  await withBrowserPipeline([crash, packed], async () => true, async ({ choose, status, workers }) => {
+    await choose(pngFile("a.png"), pngFile("b.png"));
+    assert.match(status.textContent, /crashed/);
+    assert.equal(workers[0].terminated, true);
+    await choose(pngFile("a.png"), pngFile("b.png"));
+    assert.equal(workers.length, 2);
+    assert.match(status.textContent, /QA 100/);
+  });
+});
+
+test("the newest import wins, and a declined one says so", async () => {
+  const jobs = [];
+  const shown = [];
+  const onPackedAtlas = async ({ badge }) => { shown.push(badge); return shown.length < 2; };
+  await withBrowserPipeline([(worker, message) => jobs.push([worker, message])], onPackedAtlas, async ({ choose, status }) => {
+    await choose(pngFile("slow.png"));
+    await choose(pngFile("fast.png"));
+    packed(...jobs[1], 90);
+    packed(...jobs[0], 10);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.deepEqual(shown, ["Browser Packed · QA 90/100"]);
+    assert.match(status.textContent, /QA 90/);
+
+    await choose(pngFile("declined.png"));
+    packed(...jobs[2], 50);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(status.textContent, "Import cancelled");
+  });
 });

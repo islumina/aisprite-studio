@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, symlink, utimes, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -221,6 +221,7 @@ test("refuses cross-site writes", async () => {
 
 test("saves the atlas with or without a keyed export", async () => {
   const atlas = { frames: { idle_00: { frame: { x: 0, y: 0, w: 1, h: 1 } } }, meta: { image: "hero.webp" } };
+  await writeFile(path.join(root, "assets", "hero", "output", "hero.webp"), "fixture");
   const withoutKeyed = await postJson("/api/save", { char: "hero", prefix: "output", atlas, keyedImage: null });
   assert.equal(withoutKeyed.status, 200);
   assert.deepEqual(JSON.parse(await readFile(path.join(root, "assets", "hero", "output", "atlas.json"), "utf8")), atlas);
@@ -237,6 +238,48 @@ test("saves the atlas with or without a keyed export", async () => {
 
   const shapeless = await postJson("/api/save", { char: "hero", atlas: { meta: {} } });
   assert.equal(shapeless.status, 400);
+});
+
+test("refuses an atlas.json whose sheet is not beside it", async () => {
+  const atlasPath = path.join(root, "assets", "hero", "output", "atlas.json");
+  const before = await readFile(atlasPath, "utf8");
+  for (const meta of [{ image: "missing.png" }, { image: "../output/missing.png" }, {}]) {
+    const response = await postJson("/api/save", { char: "hero", prefix: "output", atlas: { frames: {}, meta } });
+    assert.equal(response.status, 409, JSON.stringify(meta));
+  }
+  assert.equal(await readFile(atlasPath, "utf8"), before);
+});
+
+test("refuses to overwrite an atlas.json that changed since the editor read it", async () => {
+  const atlasPath = path.join(root, "assets", "hero", "output", "atlas.json");
+  const save = (duration, atlasMtime) => postJson("/api/save", {
+    char: "hero", prefix: "output", atlasMtime,
+    atlas: { frames: { idle_00: { duration } }, meta: { image: "hero.webp" } },
+  });
+  const status = async () => JSON.parse((await request("/api/status?char=hero")).body).atlasMtime;
+
+  const first = await save(100, await status());
+  assert.equal(first.status, 200);
+  const { atlasMtime } = JSON.parse(first.body);
+  assert.equal(atlasMtime, await status(), "the reply carries the time of the saved file");
+
+  await writeFile(atlasPath, "{\"other\":true}\n");
+  await utimes(atlasPath, atlasMtime + 5, atlasMtime + 5);
+  assert.equal((await save(200, atlasMtime)).status, 412);
+  assert.equal(await readFile(atlasPath, "utf8"), "{\"other\":true}\n");
+  assert.equal((await save(200, "yesterday")).status, 400);
+  assert.equal((await save(200)).status, 200, "without a time the caller has chosen to overwrite");
+});
+
+test("an empty prompt never blanks a saved one", async () => {
+  const save = (text) => postJson("/api/prompt", { char: "hero", name: "keep_me", text });
+  assert.equal((await save("a real prompt")).status, 200);
+  for (const text of ["", "  \n"]) assert.equal((await save(text)).status, 400);
+  assert.equal(await readFile(path.join(root, "assets", "hero", "prompts", "keep_me.txt"), "utf8"), "a real prompt");
+});
+
+test("no other site may frame the editor", async () => {
+  assert.equal((await request("/")).headers["content-security-policy"], "frame-ancestors 'self'");
 });
 
 test("does not read prompts through symlinks", async () => {
