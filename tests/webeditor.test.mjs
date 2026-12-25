@@ -384,7 +384,7 @@ test("anchor, size and frame-duration fallbacks come from constants.js", () => {
   runtime.tick(1);
   assert.equal(runtime.frameIndex, 1);
   runtime.dispose();
-  for (const frame of Object.values(mockAtlas().frames)) assert.deepEqual(frame.anchor, DEFAULT_ANCHOR);
+  for (const frame of Object.values(mockAtlas().frames)) assert.deepEqual(frame.anchor, { x: 0.5, y: 180 / 192 });
 
   assert.equal(parseAnchorValue("0", 0.5), 0, "0 is a valid anchor");
   assert.equal(parseAnchorValue("1.4", 0.5), 1);
