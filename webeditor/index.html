@@ -95,17 +95,17 @@
     </details>
     <button type="button" class="btn primary" id="btn-bp-import"><svg class="icon icon-sm" aria-hidden="true"><use href="#icon-upload"/></svg> Choose PNG</button>
     <input type="file" id="bp-file-input" aria-label="Import 4K row PNG or frame PNG files" accept="image/png,image/jpeg" multiple hidden>
-    <p id="bp-status" class="muted-note bp-status" role="status">One sheet drawn on the layout guide, or one PNG per frame.</p>
+    <p id="bp-status" class="muted-note bp-status" role="status">One sheet, or one PNG per frame.</p>
   </div>
 
   <div class="popover" id="export-panel" popover aria-label="Export">
     <button type="button" class="btn primary" id="btn-save-disk" data-local-only title="Save atlas.json and keyed PNG directly to local disk"><svg class="icon icon-sm" aria-hidden="true"><use href="#icon-save"/></svg> Save to disk</button>
-    <button type="button" class="btn" id="btn-export">atlas.json</button>
     <button type="button" class="btn" id="btn-export-sheet" title="Download the chroma-keyed transparent spritesheet">Keyed PNG</button>
     <div class="bp-export" id="bp-export-row" hidden>
       <button type="button" class="btn" id="btn-bp-export-webp">Packed WebP</button>
       <button type="button" class="btn" id="btn-bp-export-png">Packed PNG</button>
     </div>
+    <button type="button" class="btn" id="btn-export">atlas.json</button>
   </div>
 
   <div class="workspace" id="bp-dropzone">

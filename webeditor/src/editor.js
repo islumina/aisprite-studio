@@ -280,6 +280,7 @@ async function start() {
 }
 
 let browserPipeline = null;
+let exportedSheet = null; // file name of the last packed sheet download; the exported atlas.json points to it
 function setupBrowserPipeline() {
   browserPipeline = configureBrowserPipeline({
     getActiveContext: () => ({
@@ -292,6 +293,7 @@ function setupBrowserPipeline() {
       jsonDirty = true;
       publishStudioContext();
     },
+    onSheetExport: (name) => { exportedSheet = name; },
     flashLabel,
     announce,
   });
@@ -406,6 +408,7 @@ async function loadAtlas(atlasObj, imageUrl, badge, charName = currentChar) {
   atlas = next;
   currentChar = charName; // before the first playState, which loads this asset's prompts
   baseImageUrl = imageUrl;
+  exportedSheet = null;
   // Use PixiJS Spritesheet for correct trim/anchor handling
   await loadSheetImage(imageUrl, atlasObj);
 
@@ -527,13 +530,15 @@ function renderUnitList() {
     chip.type = 'button';
     chip.className = 'btn';
     chip.textContent = name;
-    chip.addEventListener('click', (e) => {
-      seekUnit(name);
-      if (e.detail) chip.blur(); // after a pointer click, WASD and Space drive the graph again
-    });
+    chip.addEventListener('click', () => seekUnit(name));
     return chip;
   }));
 }
+
+// After a pointer click, hand the keyboard back to the graph: WASD and Space work without a click on the stage.
+document.addEventListener('click', (e) => {
+  if (e.detail) e.target.closest?.('button, input[type="checkbox"]')?.blur();
+});
 
 els.btnTools.addEventListener('click', () => {
   els.tools.hidden = !els.tools.hidden;
@@ -691,7 +696,8 @@ async function applyJsonText(rewrite) {
 }
 
 els.exportBtn.onclick = () => {
-  const blob = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(atlas, null, 2));
+  const blob = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(
+    exportedSheet ? { ...atlas, meta: { ...atlas.meta, image: exportedSheet } } : atlas, null, 2));
   const a = document.createElement('a');
   a.href = blob;
   a.download = 'atlas.json';

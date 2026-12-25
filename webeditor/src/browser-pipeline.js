@@ -61,6 +61,7 @@ export function sanitiseIdentifier(raw, fallback = "idle") {
 export function configureBrowserPipeline({
   getActiveContext,
   onPackedAtlas,
+  onSheetExport,
   flashLabel,
   announce,
 }) {
@@ -290,9 +291,15 @@ export function configureBrowserPipeline({
     });
   }
 
+  function saveSheet(blob, extension) {
+    const name = `${lastAssetName}.${extension}`;
+    downloadBlob(blob, name);
+    onSheetExport?.(name);
+  }
+
   btnExportPng?.addEventListener("click", () => {
     if (!lastSheetPngBytes) return;
-    downloadBlob(new Blob([lastSheetPngBytes], { type: "image/png" }), `${lastAssetName}.png`);
+    saveSheet(new Blob([lastSheetPngBytes], { type: "image/png" }), "png");
     flashLabel?.(btnExportPng, "✓ PNG saved", true);
   });
 
@@ -300,11 +307,11 @@ export function configureBrowserPipeline({
     if (!lastSheetPngBytes) return;
     const webp = await pngBytesToWebpBlob(lastSheetPngBytes);
     if (!webp) {
-      downloadBlob(new Blob([lastSheetPngBytes], { type: "image/png" }), `${lastAssetName}.png`);
+      saveSheet(new Blob([lastSheetPngBytes], { type: "image/png" }), "png");
       flashLabel?.(btnExportWebp, "✓ PNG fallback", true);
       return;
     }
-    downloadBlob(webp, `${lastAssetName}.webp`);
+    saveSheet(webp, "webp");
     flashLabel?.(btnExportWebp, "✓ WebP saved", true);
   });
 

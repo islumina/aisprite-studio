@@ -305,9 +305,17 @@ export function extractPoses(image, layout, frameSize, assetType = "character") 
   }
   if (!anyMask) throw new RowError("the row is empty after keying");
 
-  const actualSlot = Math.max(1, Math.min(Math.floor(width / layout.columns), Math.floor(height / layout.rows)));
-  const minGap = Math.max(2, Math.round(actualSlot * MIN_GAP_SHARE));
+  const gapFor = ({ columns, rows }) => {
+    const slot = Math.max(1, Math.min(Math.floor(width / columns), Math.floor(height / rows)));
+    return Math.max(2, Math.round(slot * MIN_GAP_SHARE));
+  };
+  let minGap = gapFor(layout);
   const bands = findRuns(rowProfile, minGap);
+  if (bands.length === 1 && layout.rows > 1) {
+    // Every pose in one line instead of the guide's grid: a plain sprite strip. The pose count is still checked.
+    layout = { ...layout, columns: layout.frames, rows: 1 };
+    minGap = gapFor(layout);
+  }
   if (bands.length !== layout.rows) {
     throw new RowError(`found ${bands.length} row(s) of poses, expected ${layout.rows}`);
   }
