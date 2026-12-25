@@ -165,3 +165,18 @@ kbd {
   .transport button { width: 44px; }
   .popover { inset: 60px 16px auto; width: auto; }
 }
+/* A phone on its side: the preview takes the left half, playback the right. */
+@media (max-height: 480px) and (min-width: 500px) {
+  header { padding: 6px 16px; }
+  .btn, .frame-bar-controls button { min-height: 40px; }
+  .viewport-container { flex-direction: row; gap: 16px; }
+  .frame-bar { width: 45%; padding-top: 0; overflow-y: auto; scrollbar-width: thin; }
+  .transport { margin-left: 0; }
+  .timeline-container { margin-top: 8px; }
+  .timeline-frame, .timeline-frame-num { width: 56px; }
+  .timeline-frame-num { height: 56px; padding: 4px; }
+  .workspace:has(#tools:not([hidden])) { flex-direction: row; }
+  .workspace:has(#tools:not([hidden])) .viewport-container { flex: 1; }
+  .workspace:has(#tools:not([hidden])) .frame-bar { display: none; }
+  #tools { flex: none; width: 50%; }
+}
