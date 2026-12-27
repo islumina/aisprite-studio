@@ -1,2 +1,2 @@
-export{a as createMockAdapter}from'../chunk-GR63BQLY.js';import'../chunk-M4C3JB7Z.js';//# sourceMappingURL=index.js.map
+export{a as createMockAdapter}from'../chunk-F6BDWOGH.js';import'../chunk-OPXBYGC2.js';//# sourceMappingURL=index.js.map
 //# sourceMappingURL=index.js.map

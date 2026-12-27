@@ -1,23 +1,54 @@
 import { BridgeAdapter } from '../index.js';
 
+/** The peer window that receives outbound envelopes. */
 interface IframePostTarget {
+    /** Receives the envelope and exact destination origin. A throw rejects `post()`. */
     postMessage(message: unknown, targetOrigin: string): void;
 }
+/**
+ * Local window that receives messages. Construction throws `BridgeError` if either listener
+ * method is missing.
+ */
 interface IframeHost {
+    /** Registers the adapter's message handler at construction, before any subscription. */
     addEventListener(type: "message", listener: (event: MessageEventLike) => void): void;
+    /** Detaches the same handler when the adapter is disposed. */
     removeEventListener(type: "message", listener: (event: MessageEventLike) => void): void;
 }
+/** Fields the adapter reads from an inbound `message` event. */
 interface MessageEventLike {
+    /** Checked for a valid envelope after the sender passes the origin and source checks. */
     readonly data: unknown;
+    /** Must match `targetOrigin` exactly or the adapter silently drops the message. */
     readonly origin: string;
+    /** Sender reference compared by identity with `expectedSource` when enabled. */
     readonly source: unknown;
 }
+/** The adapter selects its destination and trusted sender at construction. */
 interface IframeAdapterOptions {
+    /**
+     * Exact origin for both directions. A wildcard, opaque origin, path or trailing slash
+     * causes construction to throw `BridgeError`.
+     */
     targetOrigin: string;
+    /**
+     * Defaults to a distinct `host.parent` with callable `postMessage`, then to `host` if it
+     * supports `postMessage`. Without either target, `post()` rejects with `Error`.
+     */
     postTarget?: IframePostTarget;
+    /**
+     * Omitting this or passing `undefined` uses the selected post target. Passing `null` disables
+     * the source check, as does omitting this when no target exists.
+     */
     expectedSource?: unknown;
 }
+/**
+ * Listens immediately and forwards matching messages with sender metadata. Readiness does
+ * not establish that the peer can receive messages. The internal `dispatchTestMessage()`
+ * applies the same checks and uses the expected source when `meta.source` is omitted.
+ */
 interface IframeAdapter extends BridgeAdapter {
+    /** Identifies the transport even when the host posts to itself. */
     readonly platform: "iframe";
     /** @internal Test-only helper. Not part of the public contract. */
     dispatchTestMessage(envelope: unknown, meta: {
