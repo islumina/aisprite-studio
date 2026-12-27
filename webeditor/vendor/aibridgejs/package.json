@@ -1,6 +1,6 @@
 {
   "name": "aibridgejs",
-  "version": "0.7.2",
+  "version": "1.0.0",
   "description": "Transport-agnostic bridge core for iframe, Flutter InAppWebView, and mock runtimes. JSON-safe request/response with AbortSignal cancellation and adapter-isolated host coupling.",
   "keywords": [
     "bridge",
@@ -119,7 +119,7 @@
     "vitest": "^5.1.2"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=18.0.0"
   },
   "packageManager": "pnpm@12.24.0+sha512.5f90f50a48aa40f01dc43bd3acb528922fd899d3b909015fdb23af73bb31c578f29ceb29be9a4d6f0146adb34206aac332796043cc5024b815ef76288cbac767",
   "publishConfig": {
